@@ -237,7 +237,7 @@ function attachmentDestination(cwd, pinnedCwd) {
       return { status: 403, body: errorBody('cwd_not_allowed', '工作目录的位置已改变。', '请选择工作区中的目录。') };
     }
   }
-  return { status: 400, body: errorBody('cwd_not_found', `目录不存在或不可用：${cwd}`, '先用 POST /api/dirs 把它建出来。') };
+  return { status: 400, body: errorBody('cwd_not_found', `目录不存在或不可用：${cwd}`, '先用 POST /api/v1/dirs 把它建出来。') };
 }
 
 function storeAttachment({ cwd, name, bytes, save }) {
@@ -301,7 +301,7 @@ export function cwdUploadDestination({ config, principal, cwd }) {
     return {
       status: 400,
       body: errorBody('bad_cwd', `工作目录必须是绝对路径（收到 ${JSON.stringify(cwd)}）。`,
-        '用 GET /api/dirs 浏览可选目录。'),
+        '用 GET /api/v1/dirs 浏览可选目录。'),
     };
   }
   const dir = scopedPath(cwd, principal);

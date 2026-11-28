@@ -79,7 +79,7 @@ export function InputBox({
     const next = Math.min(el.scrollHeight, MAX_INPUT_H);
     el.style.height = `${next}px`;
     el.style.overflowY = el.scrollHeight > MAX_INPUT_H ? 'auto' : 'hidden';
-  }, [value]);
+  }, [slash.body, slash.hasChips]);
 
   return (
     <>
@@ -131,50 +131,52 @@ export function InputBox({
             />
           </span>
         )}
-        <textarea
-          ref={ta}
-          className="input"
-          rows={1}
-          value={value}
-          placeholder={placeholder}
-          onChange={(e) => {
-            onChange(e.target.value);
-            slash.onCaret(e.target.selectionStart);
-          }}
-          // 光标挪到别处（点击、方向键）菜单要跟着：它看的是光标所在那个词
-          onSelect={(e) => slash.onCaret(e.currentTarget.selectionStart)}
-          onPaste={(e) => {
-            if (!onFiles) return;
-            // 截图直接粘进来是最常见的传图方式。**只在真有文件时接管**——
-            // 粘贴普通文字的 clipboardData.files 是空的，拦了就把粘贴弄坏了
-            const files = Array.from(e.clipboardData?.files ?? []);
-            if (!files.length) return;
-            e.preventDefault();
-            onFiles(files);
-          }}
-          onKeyDown={(e) => {
-            // 命令菜单开着时，方向键、回车、Tab、Esc 先归它
-            if (slash.onKeyDown(e)) return;
-            // 跑着的时候 Ctrl/⌘+Enter = 插队
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && canCut && !e.nativeEvent.isComposing) {
+        <div className="composer-field">
+          {slash.chipsNode}
+          <textarea
+            ref={ta}
+            className="input"
+            rows={1}
+            value={slash.body}
+            placeholder={placeholder}
+            onChange={(e) => {
+              slash.onBodyChange(e.target.value, e.target.selectionStart);
+            }}
+            // 光标挪到别处（点击、方向键）菜单要跟着：它看的是光标所在那个词
+            onSelect={(e) => slash.onCaret(e.currentTarget.selectionStart)}
+            onPaste={(e) => {
+              if (!onFiles) return;
+              // 截图直接粘进来是最常见的传图方式。**只在真有文件时接管**——
+              // 粘贴普通文字的 clipboardData.files 是空的，拦了就把粘贴弄坏了
+              const files = Array.from(e.clipboardData?.files ?? []);
+              if (!files.length) return;
               e.preventDefault();
-              onInterrupt?.();
-              return;
-            }
-            // Enter 发送、Shift+Enter 换行。isComposing 那条不能省：
-            // 中文输入法回车是在选词，不是在发送。
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              onSubmit();
-            }
-            // Esc 停掉正在跑的这一轮——Claude Code 自己就是这个键。只在真有一轮在跑、
-            // 而且不是输入法在用 Esc 取消选词时才算
-            if (e.key === 'Escape' && running && onStop && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              onStop();
-            }
-          }}
-        />
+              onFiles(files);
+            }}
+            onKeyDown={(e) => {
+              // 命令菜单开着时，方向键、回车、Tab、Esc 先归它；行首退格删掉最后一个命令胶囊
+              if (slash.onKeyDown(e)) return;
+              // 跑着的时候 Ctrl/⌘+Enter = 插队
+              if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && canCut && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onInterrupt?.();
+                return;
+              }
+              // Enter 发送、Shift+Enter 换行。isComposing 那条不能省：
+              // 中文输入法回车是在选词，不是在发送。
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onSubmit();
+              }
+              // Esc 停掉正在跑的这一轮——Claude Code 自己就是这个键。只在真有一轮在跑、
+              // 而且不是输入法在用 Esc 取消选词时才算
+              if (e.key === 'Escape' && running && onStop && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                onStop();
+              }
+            }}
+          />
+        </div>
         {extra}
         {canCut && (
           <button

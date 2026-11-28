@@ -19,6 +19,7 @@
 .ws {
   --rail-w: 320px;
   --inset: 8px;
+  --dt-h: 0px;
   display: grid;
   grid-template-rows: 100dvh;
   /* minmax(0, 1fr) 不能省：不写列的话隐式列按 max-content 撑开，
@@ -26,6 +27,197 @@
   grid-template-columns: minmax(0, 1fr);
   height: 100dvh;
   background: var(--bg-frame);
+}
+
+.ws[data-desktop='1'] {
+  --dt-h: 38px;
+  grid-template-rows: 38px minmax(0, 1fr);
+}
+
+/* ── 现代桌面端自定义顶栏（Item 4 & Item 11）────────────────────────────── */
+
+.dt-bar {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  height: 38px;
+  background: var(--bg-frame);
+  border-bottom: 1px solid var(--bd-hairline);
+  user-select: none;
+  z-index: 20;
+}
+
+.dt-left {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 14px;
+}
+
+.dt-brand {
+  display: inline-flex;
+  align-items: center;
+  font-size: 16px;
+  text-decoration: none;
+}
+
+.dt-ico-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tx-tertiary);
+  cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+
+.dt-ico-btn:hover {
+  background: var(--bg-hover);
+  color: var(--tx-primary);
+}
+
+.dt-drag {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  cursor: default;
+}
+
+.dt-title {
+  max-width: min(460px, 100%);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tx-tertiary);
+  pointer-events: none;
+}
+
+.dt-right {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+}
+
+.dt-update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity var(--t-hover) var(--ease), transform var(--t-press) var(--ease);
+}
+
+.dt-update-pill:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.dt-update-pill:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.dt-update-pill.is-progress {
+  background: var(--bg-sunken);
+  color: var(--tx-secondary);
+  cursor: default;
+}
+
+.dt-update-pill svg {
+  width: 12px;
+  height: 12px;
+}
+
+.dt-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--bd-hairline);
+  border-radius: 999px;
+  background: var(--bg-raised);
+  color: var(--tx-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
+}
+
+.dt-status-pill:hover {
+  background: var(--bg-hover);
+  color: var(--tx-primary);
+}
+
+.dt-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tx-success);
+}
+
+.dt-win-btns {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  margin-left: 4px;
+}
+
+.dt-win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--tx-secondary);
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease;
+}
+
+.dt-win-btn:hover {
+  background: var(--bg-hover);
+  color: var(--tx-primary);
+}
+
+.dt-win-close:hover {
+  background: #c42b1c;
+  color: #fff;
+}
+
+.ws[data-desktop='1'] .rail,
+.ws[data-desktop='1'] .stage {
+  grid-row: 2;
+}
+
+.ws[data-desktop='1'] .rail-top {
+  padding-top: 8px;
+}
+
+.ws[data-desktop='1'] .stage {
+  margin-top: 4px;
 }
 
 .rail {
@@ -37,6 +229,15 @@
      既没法跟着列宽做过渡，还会把 .stage 挤进第一列（见下面 data-rail 那段） */
   overflow: hidden;
   background: transparent;
+}
+
+.rail-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
 }
 
 /* 拖拽时全局禁选：不然一拖就把整个侧栏的文字刷蓝 */
@@ -248,16 +449,16 @@ body.is-resizing {
 .grp-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  padding: 6px 8px;
   border: 0;
-  border-radius: var(--r-sm);
+  border-radius: 9px;
   background: transparent;
-  color: var(--tx-tertiary);
+  color: var(--tx-secondary);
   font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
   text-align: left;
   cursor: pointer;
   transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
@@ -265,16 +466,60 @@ body.is-resizing {
 
 .grp-head:hover {
   background: var(--bg-hover);
-  color: var(--tx-secondary);
+  color: var(--tx-primary);
 }
 
 .grp-head-row {
   position: relative;
+  border-radius: 9px;
+  transition: opacity 120ms ease;
+}
+
+.grp-head-row.is-dragging {
+  opacity: 0.45;
+}
+
+.grp-head-row.is-drop-before::before,
+.grp-head-row.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.grp-head-row.is-drop-before::before {
+  top: -1px;
+}
+
+.grp-head-row.is-drop-after::after {
+  bottom: -1px;
+}
+
+.grp-pin-sep {
+  height: 1px;
+  margin: 6px 10px 8px;
+  background: var(--bd-hairline);
+  list-style: none;
+}
+
+.grp-ico {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--tx-tertiary);
 }
 
 /* 「等你处理」「今天」这类分段头：只是标题，不折叠 */
 .grp-head.is-static {
   cursor: default;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tx-tertiary);
 }
 
 .grp-head.is-static:hover,
@@ -283,58 +528,59 @@ body.is-resizing {
   color: var(--tx-tertiary);
 }
 
-/* 图钉：悬停在分组头上才出来，置顶了就常驻（在名字后面那颗小的，见 .grp-pinned） */
-.grp-pin,
-.grp-new {
+/* Codex 风格项目行右侧操作区：「…」与「新建」悬停浮现，与计数无缝衔接 */
+.grp-acts {
   position: absolute;
   top: 50%;
-  right: 56px;
+  right: 4px;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--t-hover) var(--ease);
+}
+
+.grp-head-row:hover .grp-acts,
+.grp-head-row:focus-within .grp-acts,
+.grp-acts:has([aria-expanded='true']) {
+  opacity: 1;
+}
+
+.grp-head-row:hover .grp-count,
+.grp-head-row:focus-within .grp-count {
+  opacity: 0;
+}
+
+.grp-act-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 24px;
   height: 24px;
-  margin-top: -12px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--tx-tertiary);
   cursor: pointer;
-  opacity: 0;
-  transition: opacity var(--t-hover) var(--ease), background-color var(--t-hover) var(--ease);
+  transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
 
-/* 「在这里开新会话」挨着计数，图钉在它左边 */
-.grp-new {
-  right: 30px;
-}
-
-.grp-pin svg,
-.grp-new svg {
+.grp-act-btn svg {
   width: 14px;
   height: 14px;
 }
 
-.grp-head-row:hover .grp-pin,
-.grp-pin:focus-visible,
-.grp-head-row:hover .grp-new,
-.grp-new:focus-visible {
-  opacity: 1;
-}
-
-.grp-new:hover,
-.grp-pin:hover {
+.grp-act-btn:hover,
+.grp-act-btn[aria-expanded='true'] {
   background: var(--bg-press);
   color: var(--tx-primary);
 }
 
-.grp-pin.is-on {
-  color: var(--accent);
-}
-
 .grp-pinned {
-  width: 12px;
-  height: 12px;
+  flex: none;
+  width: 11px;
+  height: 11px;
   color: var(--accent);
 }
 
@@ -523,9 +769,12 @@ body.is-resizing {
 /* 摸不到悬停的设备上一直露着，否则就没有入口了 */
 @media (hover: none) {
   .row-more,
-  .grp-pin,
-  .grp-new {
+  .grp-acts {
     opacity: 1;
+  }
+
+  .grp-count {
+    display: none;
   }
 }
 
@@ -545,16 +794,39 @@ body.is-resizing {
   align-items: center;
   gap: 8px;
   padding: 6px 10px 6px 8px;
+  border: 0;
   border-radius: 9px;
+  background: transparent;
+  font-family: inherit;
   font-size: 13px;
   color: var(--tx-secondary);
   text-decoration: none;
+  cursor: pointer;
   transition: background-color var(--t-hover) var(--ease), color var(--t-hover) var(--ease);
 }
 
-.rail-settings:hover {
+.rail-settings:hover,
+.rail-settings[aria-expanded='true'] {
   background: var(--bg-hover);
   color: var(--tx-primary);
+}
+
+/* 全部设置居中大浮窗（Item 10） */
+.settings-dlg {
+  width: min(900px, calc(100vw - 48px));
+  height: min(82vh, 760px);
+  max-height: min(86vh, 780px);
+}
+
+.settings-dlg .dlg-body {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-dlg .set {
+  flex: 1;
+  min-height: 0;
 }
 
 .rail-foot-tools {
@@ -702,12 +974,26 @@ body.is-resizing .rail-handle::after {
   }
 
   /* 收放要看得出是「同一栏被推走 / 拉回来」，不是凭空消失。
+     内容层锁死目标宽度 var(--rail-w)，过渡期间文字绝不重排成竖列。
      拖拽改宽时必须关掉：那是 1:1 跟手的，加过渡等于让侧栏落后于指针 */
   .ws {
     transition: grid-template-columns var(--t-layout) var(--ease);
   }
 
+  .rail-inner {
+    width: var(--rail-w);
+    min-width: var(--rail-w);
+    transition: transform var(--t-layout) var(--ease), opacity var(--t-enter) var(--ease);
+  }
+
+  .ws[data-rail='off'] .rail-inner {
+    transform: translateX(-14px);
+    opacity: 0;
+    pointer-events: none;
+  }
+
   body.is-resizing .ws,
+  body.is-resizing .rail-inner,
   body.is-resizing .stage {
     transition: none;
   }

@@ -48,10 +48,10 @@ test('#1 read-only daemon config caps guest allowSend: true over HTTP', async ()
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
-    const health = await (await fetch(`${base}/api/health`, { headers: { Authorization: `Bearer ${bearer}` } })).json();
+    const health = await (await fetch(`${base}/api/v1/health`, { headers: { Authorization: `Bearer ${bearer}` } })).json();
     assert.equal(health.allowSend, false, 'global read-only must override guest allowSend: true');
 
-    const res = await fetch(`${base}/api/sessions/${encodeURIComponent(member.key)}/send`, {
+    const res = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(member.key)}/messages`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: 'test' }),
@@ -132,7 +132,7 @@ test('#3 revoking device immediately terminates active SSE stream for that devic
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
-    const res = await fetch(`${base}/api/sessions/${encodeURIComponent(member.key)}/stream`, {
+    const res = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(member.key)}/stream`, {
       headers: { Authorization: `Bearer ${paired.bearer}` },
     });
     assert.equal(res.status, 200);

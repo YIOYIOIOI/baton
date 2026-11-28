@@ -48,7 +48,7 @@ async function withServer(repo, fn) {
 }
 
 async function alive(base) {
-  const r = await get(`${base}/api/health`, { headers: { authorization: `Bearer ${TOKEN}` } });
+  const r = await get(`${base}/api/v1/health`, { headers: { authorization: `Bearer ${TOKEN}` } });
   assert.equal(r.status, 200, '服务还得活着');
 }
 
@@ -64,7 +64,7 @@ test('地址里有坏掉的百分号转义：回 400，不崩（不用登录就�
 test('请求体是 null / 数组 / 数字：当空对象，由接口自己校验，不崩', async () => {
   await withServer(realRepo(), async ({ base }) => {
     for (const body of ['null', '[]', '42']) {
-      const r = await get(`${base}/api/pair`, {
+      const r = await get(`${base}/api/v1/pair`, {
         method: 'POST', headers: { 'content-type': 'application/json' }, body,
       });
       assert.ok(r.status >= 400 && r.status < 500, `${body} → ${r.status}`);
@@ -77,7 +77,7 @@ test('翻页游标不是数字：回 400，不崩', async () => {
   const repo = realRepo();
   const key = repo.listChains()[0].members[0].key;
   await withServer(repo, async ({ base, cookie }) => {
-    const r = await get(`${base}/api/sessions/${encodeURIComponent(key)}/events?before=abc`, {
+    const r = await get(`${base}/api/v1/sessions/${encodeURIComponent(key)}/events?before=abc`, {
       headers: { cookie },
     });
     assert.equal(r.status, 400);
@@ -92,7 +92,7 @@ test('接口里抛了没想到的异常：回 500 且说清楚，进程不退', 
     getSession: () => { throw new Error('盘读坏了'); },
   };
   await withServer(repo, async ({ base, cookie }) => {
-    const r = await get(`${base}/api/sessions/claude%3AYWJj/state`, { headers: { cookie } });
+    const r = await get(`${base}/api/v1/sessions/claude%3AYWJj/state`, { headers: { cookie } });
     assert.equal(r.status, 500);
     const body = await r.json();
     assert.equal(body.error.code, 'internal_error');

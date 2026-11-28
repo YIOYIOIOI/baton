@@ -99,14 +99,31 @@
   color: var(--tx-danger);
 }
 
-/* 勾位固定占宽：有勾没勾，文字都在同一列起头 */
+/* 勾位 / 图标位固定占宽：有勾没勾，文字都在同一列起头 */
 .menu-check {
   flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 16px;
+  height: 16px;
   color: var(--accent);
   font-size: 12px;
   font-weight: 700;
   text-align: center;
+}
+
+.menu-check.is-icon {
+  color: var(--tx-secondary);
+}
+
+.menu-check svg {
+  width: 14px;
+  height: 14px;
+}
+
+.menu-item.is-danger .menu-check.is-icon {
+  color: var(--tx-danger);
 }
 
 .menu-label {

@@ -473,6 +473,8 @@ export function TurnEnd({
   const cfg = {
     failed: { bg: t.c.bgDanger, title: '失败', fix: '上下文还在，重发即可。' },
     aborted: { bg: t.c.bgSecondary, title: '已停止', fix: '改动已保留。' },
+    interrupted: { bg: t.c.bgWarning, title: '服务重启中断', fix: '请核对上下文，按需重发。' },
+    detached: { bg: t.c.bgSecondary, title: '已转后台运行', fix: '服务退出时保留了子进程；查看记录确认结果。' },
     // 「不算完成」这四个字不能省：异常结束最容易被当成做完了
     anomaly: { bg: t.c.bgWarning, title: '异常结束', fix: '不算完成，重发一次。' },
     unconfirmed: { bg: t.c.bgWarning, title: trNew('session.desktopUnconfirmed'), fix: trNew('session.desktopUnconfirmedHelp') },

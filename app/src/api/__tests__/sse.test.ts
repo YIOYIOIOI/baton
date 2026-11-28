@@ -131,3 +131,12 @@ test('ask_end 帧认得出来——下划线在帧类型正则的边界上', () 
   expect(r.frames).toHaveLength(1);
   expect(r.frames[0].type).toBe('ask_end');
 });
+
+test('SSE v1 dotted event names and epoch.seq ids parse cleanly', () => {
+  const r = parseChunk(
+    'id: ep1.42\nevent: transcript.events\ndata: {"v":1,"seq":42,"events":[]}\n\n'
+    + 'id: ep1.43\nevent: turn.changed\ndata: {"v":1,"seq":43,"turn":{"turnId":"t1","state":"running"}}\n\n',
+  );
+  expect(r.frames.map((f) => f.type)).toEqual(['transcript.events', 'turn.changed']);
+  expect(r.lastId).toBe('ep1.43');
+});

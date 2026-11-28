@@ -11,7 +11,9 @@ import { startTurn, endTurn, listTurns } from '../src/runtime/turns.js';
 import { enqueue, listQueue, takeNext, removeQueued, dropQueue } from '../src/runtime/queue.js';
 import { tmpDir } from './helpers.js';
 import { setGoal } from '../src/http/handlers/goal.js';
-import { findReceipt, preserveReceipt, RETRY_WINDOW_MS, withReceipt } from '../src/runtime/receipts.js';
+import { findReceipt, RETRY_WINDOW_MS, withReceipt } from '../src/runtime/receipts.js';
+import { closeStore } from '../src/infra/store/db.js';
+import { getStoreRepos } from '../src/infra/store/repos.js';
 
 const config = { host: '127.0.0.1', port: 0, allowSend: true };
 const configEnv = { ANTHROPIC_AUTH_TOKEN: 'fixture' };
@@ -22,7 +24,7 @@ test('暂停的访客队列跨配置和账本恢复保留原 ID，确认移除�
   const dir = tmpDir();
   const member = memberFor(key);
   const file = path.join(dir, 'principals.json');
-  const ledger = path.join(dir, 'principal-generations.sqlite');
+  const ledger = path.join(dir, 'baton.db');
   const valid = JSON.stringify({ guests: [{ id: 'guest', root: member.cwd, allowSend: true }] });
   const boot = () => createAuth({ token: 'fixture', principals: loadPrincipals({ dir, manageGenerations: true }).principals,
     revokedQueueGrant: (id, generation) => revokedQueueGrant(id, generation, dir) });
@@ -36,8 +38,13 @@ test('暂停的访客队列跨配置和账本恢复保留原 ID，确认移除�
   fs.writeFileSync(file, '{');
   await drain(boot());
   assert.deepEqual(listQueue(key), [item]);
+  closeStore(dir);
   fs.renameSync(ledger, ledger + '.saved');
-  try { await drain(original); } finally { fs.renameSync(ledger + '.saved', ledger); }
+  for (const s of ['-wal', '-shm']) fs.rmSync(ledger + s, { force: true });
+  try { await drain(original); } finally {
+    closeStore(dir);
+    fs.renameSync(ledger + '.saved', ledger);
+  }
   assert.deepEqual(listQueue(key), [item]);
   assert.equal(sent, 0);
   fs.writeFileSync(file, valid);
@@ -91,7 +98,7 @@ test('a transcript disappearing between drain preflight and launch leaves the qu
   dropQueue(key);
 });
 
-test('an SQLite COMMIT failure after the durable queue or turn write still dispatches once', async (t) => {
+test('an SQLite COMMIT failure rolls back atomically with zero split-brain and retries dispatch once', async (t) => {
   const key = 'claude:receipt-commit-fails';
   const member = memberFor(key);
   const original = DatabaseSync.prototype.exec;
@@ -109,18 +116,19 @@ test('an SQLite COMMIT failure after the durable queue or turn write still dispa
       await (r.message === '第一条' ? closeA : closeB).promise;
       return { summary: { status: 'ok', eventCount: 1 } };
     } });
-  const first = await send('第一条', 'a');
-  assert.equal((await send('第二条', 'b')).status, 503, '新接收需先确认回执索引恢复');
+  // While SQLite COMMIT fails, single-transaction atomicity guarantees zero half-written state
+  await assert.rejects(send('第一条', 'a'), /receipt COMMIT delayed/);
+  assert.equal(listTurns(key).length, 0);
+  assert.equal(listQueue(key).length, 0);
+  assert.deepEqual(launches, []);
+
   failCommits = false;
-  preserveReceipt(listTurns(key)[0]);
-  failCommits = true;
+  const first = await send('第一条', 'a');
   const next = await send('第二条', 'b');
   assert.equal(first.status, 202);
   assert.equal(next.status, 202);
   assert.equal((await send('第一条', 'a')).body.turnId, first.body.turnId);
   assert.equal((await send('第二条', 'b')).body.queueId, next.body.queueId);
-  assert.throws(() => removeQueued(key, next.body.queueId), { code: 'receipt_store_unavailable' });
-  assert.equal(listQueue(key)[0].id, next.body.queueId);
   closeA.resolve();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(launches, ['第一条', '第二条']);
@@ -163,12 +171,13 @@ test('goal sends retain the principal resolver and temporarily unresolvable queu
   dropQueue(key);
 });
 
-test('withdrawing an accepted item from interrupted persistence keeps its receipt', () => {
+test('withdrawing an accepted item without a receipt row still preserves its receipt', () => {
   const key = 'claude:receipt-repair';
   const dir = tmpDir();
   const item = enqueue({ key, text: '正常排队' }, { dir });
   item.request = { id: 'original-id', signature: 'body-digest' };
-  fs.writeFileSync(path.join(dir, 'queue', `${encodeURIComponent(key)}.jsonl`), JSON.stringify(item) + '\n');
+  getStoreRepos(dir).db.prepare('UPDATE queue_items SET request_id = ?, request_sig = ? WHERE id = ?')
+    .run(item.request.id, item.request.signature, item.id);
   assert.equal(findReceipt(item, { dir }), null);
   removeQueued(key, item.id, { dir });
   assert.equal(findReceipt(item, { dir })?.queueId, item.id);
@@ -214,15 +223,14 @@ test('a rejected stop or an audit write failure leaves the promoted item at its 
   }
 });
 
-test('last queue item stays persisted and cannot run or be reported withdrawn after a failed unlink', async (t) => {
+test('last queue item stays persisted and cannot run or be reported withdrawn after a failed DB commit', async (t) => {
   const key = 'claude:queue-persist-failure';
   const member = memberFor(key);
   const item = enqueue({ key, text: '保留这条消息' });
-  const storage = path.join(process.env.BATON_DIR, 'queue', `${encodeURIComponent(key)}.jsonl`);
-  const original = fs.unlinkSync;
-  const unlink = t.mock.method(fs, 'unlinkSync', (file) => {
-    if (file === storage) throw Object.assign(new Error('队列暂时不可写'), { code: 'EBUSY' });
-    return original(file);
+  const original = DatabaseSync.prototype.exec;
+  const commit = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (sql === 'COMMIT') throw Object.assign(new Error('队列暂时不可写'), { code: 'EBUSY' });
+    return original.call(this, sql);
   });
   const repo = { getSession: () => member };
   let starts = 0;
@@ -232,7 +240,7 @@ test('last queue item stays persisted and cannot run or be reported withdrawn af
   assert.throws(() => dropQueue(key), /队列暂时不可写/);
   assert.equal(starts, 0);
   assert.equal(listQueue(key)[0].id, item.id);
-  unlink.mock.restore();
+  commit.mock.restore();
   assert.equal(takeNext(key).id, item.id);
 });
 
@@ -315,16 +323,16 @@ test('HTTP queue promotion keeps the original item, refuses monitor-only runs an
   const server = createServer({ repo, config, auth });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => server.close(resolve)));
-  const url = `http://127.0.0.1:${server.address().port}/api/sessions/${encodeURIComponent(key)}/queue/promote`;
+  const base = `http://127.0.0.1:${server.address().port}/api/v1/sessions/${encodeURIComponent(key)}`;
   const post = async (id) => {
-    const res = await fetch(url, { method: 'POST', headers: { Authorization: 'Bearer queue-test', 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) });
+    const res = await fetch(`${base}/queue/${encodeURIComponent(id)}/promote`, { method: 'POST', headers: { Authorization: 'Bearer queue-test', 'Content-Type': 'application/json' }, body: '{}' });
     return { status: res.status, body: await res.json() };
   };
   const turnId = 'live-execution';
   startTurn({ key, turnId, agent: member.agent });
   const a = enqueue({ key, text: '第一个' });
   const b = enqueue({ key, text: '第二个', fork: true });
-  const send = () => fetch(url.replace('/queue/promote', '/send'), { method: 'POST', headers: { Authorization: 'Bearer queue-test', 'Content-Type': 'application/json' },
+  const send = () => fetch(`${base}/messages`, { method: 'POST', headers: { Authorization: 'Bearer queue-test', 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: '回执重试', requestId: 'http-retry' }) }).then((r) => r.json());
   const [accepted, again] = await Promise.all([send(), send()]);
   assert.equal(accepted.queueId, again.queueId);

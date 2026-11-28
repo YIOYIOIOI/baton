@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { parseTunnelUrl, startQuickTunnel } from '../src/tunnel.js';
+import {
+  clearTunnelState, parseTunnelUrl, readActiveTunnelState, startQuickTunnel, writeTunnelState,
+} from '../src/tunnel.js';
+import { tmpDir } from './helpers.js';
 
 test('parseTunnelUrl 从 cloudflared 日志提取 trycloudflare URL', () => {
   const log = [
@@ -56,4 +59,31 @@ test('startQuickTunnel 缺 cloudflared 时给出可执行安装提示', async ()
     () => startQuickTunnel({ targetUrl: 'http://127.0.0.1:3002', spawnFn: missingSpawn, timeoutMs: 2000 }),
     /cloudflared/i,
   );
+});
+
+test('shared tunnel-state.json 读写、失活 PID 过滤与按 PID 条件清理', () => {
+  const dir = tmpDir();
+  writeTunnelState({
+    dir,
+    url: 'https://shared-baton-demo.trycloudflare.com/',
+    pid: 98765,
+    targetUrl: 'http://127.0.0.1:3002',
+    source: 'cli',
+  });
+
+  const alive = readActiveTunnelState({ dir, alive: (pid) => pid === 98765 });
+  assert.equal(alive?.url, 'https://shared-baton-demo.trycloudflare.com');
+  assert.equal(alive?.pid, 98765);
+  assert.equal(alive?.source, 'cli');
+
+  // Dead PID returns null
+  assert.equal(readActiveTunnelState({ dir, alive: () => false }), null);
+
+  // Mismatched PID does not remove another process's active tunnel state
+  clearTunnelState({ dir, pid: 11111 });
+  assert.ok(readActiveTunnelState({ dir, alive: (pid) => pid === 98765 }));
+
+  // Matching PID clears it cleanly
+  clearTunnelState({ dir, pid: 98765 });
+  assert.equal(readActiveTunnelState({ dir, alive: () => true }), null);
 });

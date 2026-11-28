@@ -12,6 +12,7 @@ import {
   openAsk, answerAsk, cancelAsk, pendingAsk, pendingCount,
   mintAskToken, resolveAskToken, revokeAskToken, reconcileAsks,
 } from '../src/ask/store.js';
+import { getStoreRepos } from '../src/infra/store/repos.js';
 import { shellPath, loopbackUrl, prepareAsk, reconcileAskConfigs } from '../src/ask/setup.js';
 import { buildClaudeArgs, buildClaudeNewArgs } from '../src/agent/args.js';
 import { tmpDir, writeJsonl } from './helpers.js';
@@ -126,15 +127,17 @@ test('开一道题：落盘、可查、可答，答完盘上那份就没了', as
   const { ask, promise } = openAsk(
     { key, turnId: 't', question: '选哪个？', options: OPTS, multiSelect: false }, { dir },
   );
-  const file = path.join(dir, 'asks', `${encodeURIComponent(key)}.json`);
-  assert.ok(fs.existsSync(file), '挂起期间必须落盘：手机断连是常态，重连要补得回来');
+  const { db } = getStoreRepos(dir);
+  const openRow = db.prepare('SELECT state FROM asks WHERE id = ?').get(ask.askId);
+  assert.equal(openRow?.state, 'open', '挂起期间必须落盘：手机断连是常态，重连要补得回来');
   assert.equal(pendingAsk(key)?.askId, ask.askId);
 
   const r = answerAsk({ key, askId: ask.askId, picked: ['A 先写测试'] }, { dir });
   assert.equal(r.ok, true);
   assert.match(await promise, /"A 先写测试"/);
   assert.equal(pendingAsk(key), null);
-  assert.equal(fs.existsSync(file), false);
+  const closedRow = db.prepare('SELECT state FROM asks WHERE id = ?').get(ask.askId);
+  assert.equal(closedRow?.state, 'answered');
 });
 
 test('答案只认给定的 label——别的字符串一律不作数', () => {
@@ -212,10 +215,14 @@ test('题结束后不留定时器也不留条目', async () => {
 
 test('启动时清掉盘上的残留——真相是那条挂着的响应，它随上个进程一起没了', () => {
   const dir = tmpDir();
-  fs.mkdirSync(path.join(dir, 'asks'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'asks', 'x.json'), '{}');
+  const repos = getStoreRepos(dir);
+  repos.asks.open({
+    askId: 'stale-ask', key: 'claude:x', turnId: 't1', question: 'Q', options: OPTS,
+    multiSelect: false, openedAt: Date.now(), expiresAt: Date.now() + 60_000,
+  });
   assert.equal(reconcileAsks({ dir }), 1);
-  assert.deepEqual(fs.readdirSync(path.join(dir, 'asks')), []);
+  const openCount = repos.db.prepare("SELECT COUNT(*) AS n FROM asks WHERE state = 'open'").get().n;
+  assert.equal(openCount, 0);
 });
 
 /* ── 每轮配置 ─────────────────────────────────────────────────────────── */
@@ -289,13 +296,13 @@ test('新建会话那一轮不开提问通道：那一屏根本没有地方显�
 
 /* ── HTTP 端到端 ──────────────────────────────────────────────────────── */
 
-test('POST /api/ask 一直挂着，直到有人在会话里答了它', async (t) => {
+test('POST /api/v1/ask 一直挂着，直到有人在会话里答了它', async (t) => {
   await withServer(async ({ base, auth, repo }) => {
     const key = repo.listChains()[0].members[0].key;
     const token = mintAskToken({ key, turnId: 'turn-x' });
 
     let settled = false;
-    const held = fetch(`${base}/api/ask`, {
+    const held = fetch(`${base}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: token },
       body: JSON.stringify({ question: '选哪个？', options: ['甲', '乙'] }),
@@ -306,7 +313,7 @@ test('POST /api/ask 一直挂着，直到有人在会话里答了它', async (t)
     assert.equal(settled, false, '这条响应必须挂着——挂住它就是挂住 agent 那一轮');
     assert.equal(pendingAsk(key)?.question, '选哪个？');
 
-    const ans = await fetch(`${base}/api/sessions/${encodeURIComponent(key)}/answer`, {
+    const ans = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(key)}/answer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieOf(auth) },
       body: JSON.stringify({ askId: pendingAsk(key).askId, picked: ['乙'] }),
@@ -319,7 +326,7 @@ test('POST /api/ask 一直挂着，直到有人在会话里答了它', async (t)
 
 test('令牌不对就拒——身份不从请求体读，读了 agent 就能推到别人手机上', async () => {
   await withServer(async ({ base }) => {
-    const res = await fetch(`${base}/api/ask`, {
+    const res = await fetch(`${base}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: 'forged-token' },
       body: JSON.stringify({ question: 'Q', options: ['甲', '乙'], key: 'claude:别人的会话' }),
@@ -333,7 +340,7 @@ test('参数不合格时把原因返给 agent，让它改正而不是把半张�
   await withServer(async ({ base, repo }) => {
     const key = repo.listChains()[0].members[0].key;
     const token = mintAskToken({ key, turnId: 'turn-y' });
-    const res = await fetch(`${base}/api/ask`, {
+    const res = await fetch(`${base}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: token },
       body: JSON.stringify({ question: 'Q', options: ['只有一个'] }),
@@ -349,14 +356,14 @@ test('只读模式下答不进去——和发消息同一条纪律', async (t) =
   await withServer(async ({ base, auth, repo }) => {
     const key = repo.listChains()[0].members[0].key;
     const token = mintAskToken({ key, turnId: 'turn-z' });
-    const held = fetch(`${base}/api/ask`, {
+    const held = fetch(`${base}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: token },
       body: JSON.stringify({ question: 'Q', options: ['甲', '乙'] }),
     }).then((r) => r.json());
     await t.waitFor(() => assert.ok(pendingAsk(key)));
 
-    const res = await fetch(`${base}/api/sessions/${encodeURIComponent(key)}/answer`, {
+    const res = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(key)}/answer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: cookieOf(auth) },
       body: JSON.stringify({ askId: pendingAsk(key).askId, picked: ['甲'] }),
@@ -374,14 +381,14 @@ test('会话状态里带着待答问题——重连后那张卡要自己回来',
   await withServer(async ({ base, auth, repo }) => {
     const key = repo.listChains()[0].members[0].key;
     const token = mintAskToken({ key, turnId: 'turn-w' });
-    const held = fetch(`${base}/api/ask`, {
+    const held = fetch(`${base}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: token },
       body: JSON.stringify({ question: '还在等你', options: ['甲', '乙'] }),
     }).then((r) => r.json());
     await t.waitFor(() => assert.ok(pendingAsk(key)));
 
-    const st = await fetch(`${base}/api/sessions/${encodeURIComponent(key)}/state`, {
+    const st = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(key)}/state`, {
       headers: { Cookie: cookieOf(auth) },
     }).then((r) => r.json());
     assert.equal(st.pendingAsk.question, '还在等你');
@@ -394,14 +401,6 @@ test('会话状态里带着待答问题——重连后那张卡要自己回来',
 });
 
 test('访客答不了 owner 会话里的题——工作区隔离这条不能有例外', async (t) => {
-  /*
-    这条是冲着已经栽过的那个口子来的：访客配对后看到了 owner 的工作区。
-    答题端点是**新开的一条能把内容送进 agent 的路**，它必须和发消息受同一层约束。
-
-    实现上靠的是路由走会话路径（`/api/sessions/:key/answer`），于是 scopeRepo
-    那层自动生效、handler 一个字都不用写。但「靠某某自动生效」正是最该钉住的
-    那类性质——它可以在一次看似无关的重构里悄悄失效，而且没有任何报错。
-  */
   const ctx = boot();
   // friend 的根指向一个空目录，所以 owner 那条会话必然在他视野之外
   ctx.auth = createAuth({
@@ -419,7 +418,7 @@ test('访客答不了 owner 会话里的题——工作区隔离这条不能有�
   try {
     const key = ctx.repo.listChains()[0].members[0].key;
     const token = mintAskToken({ key, turnId: 'turn-guest' });
-    const held = fetch(`${base}/api/ask`, {
+    const held = fetch(`${base}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: token },
       body: JSON.stringify({ question: 'Q', options: ['甲', '乙'] }),
@@ -429,7 +428,7 @@ test('访客答不了 owner 会话里的题——工作区隔离这条不能有�
     const guest = `baton_session=${/baton_session=([^;]+)/.exec(
       ctx.auth.verifyPair(ctx.auth.newPairingCode('friend')).setCookie,
     )[1]}`;
-    const res = await fetch(`${base}/api/sessions/${encodeURIComponent(key)}/answer`, {
+    const res = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(key)}/answer`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Cookie: guest },
       body: JSON.stringify({ askId: pendingAsk(key).askId, picked: ['甲'] }),
@@ -450,7 +449,7 @@ test('连接断了就撤题——那一轮的进程已经没了，卡留着也�
     const key = repo.listChains()[0].members[0].key;
     const token = mintAskToken({ key, turnId: 'turn-v' });
     const ctl = new AbortController();
-    const held = fetch(`${base}/api/ask`, {
+    const held = fetch(`${base}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: token },
       body: JSON.stringify({ question: 'Q', options: ['甲', '乙'] }),

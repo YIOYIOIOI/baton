@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getBrowserLock, onBrowserLock } from '../../app/src/store/browserSession';
-import { watchCreation, type CreationReceipt } from '../../app/src/api/creationStatus';
+import { getBrowserLock, onBrowserLock, watchCreation, type CreationReceipt } from '@baton/client-core';
 import { ApiError, api, type Agent } from './api';
 import { DirPicker } from './DirPicker';
 import { translate, useI18n, type Locale } from './i18n';

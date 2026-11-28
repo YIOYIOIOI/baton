@@ -152,10 +152,15 @@ test('getSession 不扫整棵树，也不每次重读整个注册表', () => {
   const after = repo.stats();
   assert.equal(after.scans - before.scans, 0, '按 key 取一个会话不该触发全盘扫描');
   assert.equal(after.registryReads - before.registryReads, 0, '刚读过的注册表在短时间内复用');
-  // 对照：列表确实会扫、会读——不然上面两条是在比两个 undefined
+  // 对照：未改动时命中派生快照；标题源变动时立刻失效重读，标题永远跟得上 App
   repo.listChains();
   assert.equal(repo.stats().scans - after.scans, 1);
-  assert.equal(repo.stats().registryReads - after.registryReads, 1, '列表每次都读新的，标题要跟得上 App');
+  assert.equal(repo.stats().registryReads - after.registryReads, 0, '标题源未变动时复用快照');
+  fs.writeFileSync(f.codexStateFile, JSON.stringify({
+    'electron-persisted-atom-state': { 'thread-descriptions-v1': { changed: 'New Title' } },
+  }));
+  repo.listChains();
+  assert.equal(repo.stats().registryReads - after.registryReads, 1, '标题源变动后列表立刻重读');
 });
 
 test('getSession 取回的和列表里的是同一份', () => {

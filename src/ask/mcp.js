@@ -82,7 +82,7 @@ async function callAsk(args) {
   }
   let res;
   try {
-    res = await fetch(`${URL_BASE}/api/ask`, {
+    res = await fetch(`${URL_BASE}/api/v1/ask`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', [ASK_HEADER]: TOKEN },
       body: JSON.stringify(args ?? {}),

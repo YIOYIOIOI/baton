@@ -11,18 +11,19 @@ test('VERSION 读取 package.json 且与包声明一致', () => {
   assert.equal(VERSION, pkg.version);
 });
 
-test('GET /api/health 返回 version 与调用者 principal 概要', async () => {
+test('GET /api/v1/health 返回 version 与调用者 principal 概要', async () => {
   const guest = { id: 'alice', name: 'Alice', roots: ['/tmp/ws'], allowSend: false };
   const auth = createAuth({ token: 'a'.repeat(64), principals: [OWNER, guest] });
   const health = buildRoutes({ auth }).find((r) => r.name === 'health');
 
-  const ownerRes = await health.run({ config: { allowSend: true }, principal: OWNER });
+  const ownerRes = await health.run({ req: { headers: {}, socket: { remoteAddress: '127.0.0.1' } }, config: { allowSend: true }, principal: OWNER });
   assert.equal(ownerRes.status, 200);
   assert.equal(ownerRes.body.version, VERSION);
+  assert.equal(ownerRes.body.protocol, 1);
   assert.equal(ownerRes.body.deviceId, null);
   assert.deepEqual(ownerRes.body.principal, { id: OWNER_ID, isOwner: true });
 
-  const guestRes = await health.run({ config: { allowSend: false }, principal: guest, deviceId: 'paired-device' });
+  const guestRes = await health.run({ req: { headers: {}, socket: { remoteAddress: '127.0.0.1' } }, config: { allowSend: false }, principal: guest, deviceId: 'paired-device' });
   assert.equal(guestRes.status, 200);
   assert.equal(guestRes.body.version, VERSION);
   assert.equal(guestRes.body.deviceId, 'paired-device');

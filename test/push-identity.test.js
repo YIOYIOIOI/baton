@@ -82,8 +82,11 @@ test('订阅归属来自已配对设备，吊销会清理订阅；旧推送摘�
   const server = createServer({ auth, repo: { getSession: (id) => id === key ? member : null, listChains: () => [] }, config: { allowSend: false } });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = 'http://127.0.0.1:' + server.address().port;
-  const api = (name, bearer, body) => fetch(base + '/api/' + name, { method: body ? 'POST' : 'GET',
-    headers: { authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const api = (name, bearer, body, method = body ? 'POST' : 'GET') => fetch(base + '/api/v1/' + name, {
+    method,
+    headers: { authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
   const ep = (id) => 'https://push.example/device-' + id;
   const hit = [];
   const send = () => notify({ principalId: guest.id, generation: guest.generation, fetchImpl: async (url) => { hit.push(url); return { status: 201, ok: true }; } });
@@ -101,7 +104,7 @@ test('订阅归属来自已配对设备，吊销会清理订阅；旧推送摘�
     const pending = notify({ principalId: guest.id, generation: guest.generation, lookup: async () => { lookupEntered.resolve(); return lookupReady.promise; },
       fetchImpl: async (url) => { hit.push(url); return { status: 201, ok: true }; } });
     await lookupEntered.promise;
-    assert.equal((await api('devices/revoke', second.bearer, { deviceId: first.deviceId })).status, 200);
+    assert.equal((await api('devices/' + encodeURIComponent(first.deviceId), second.bearer, null, 'DELETE')).status, 200);
     assert.equal(listSubscriptions().some((s) => s.deviceId === first.deviceId), false);
     lookupReady.resolve([{ address: '93.184.216.34', family: 4 }]);
     assert.equal((await pending).sent, 1, '解析期间吊销的设备也不投递');

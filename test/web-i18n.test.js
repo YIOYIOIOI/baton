@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveLocale } from '@baton/i18n';
 
 const src = fs.readFileSync(path.resolve('web/src/i18n.ts'), 'utf8');
 
@@ -23,7 +24,13 @@ test('web/src/i18n.ts has 1:1 key parity between EN and ZH', () => {
 });
 
 test('resolveLocale behavior preserves Node headless zh fallback and browser auto-detection', () => {
-  assert.match(src, /if\s*\(pref\s*===\s*'en'\s*\|\|\s*pref\s*===\s*'zh'\)\s*return\s*pref/);
-  assert.match(src, /if\s*\(!navLang\)\s*return\s*'zh'/);
-  assert.match(src, /\/\^zh\\b\/i\.test\(navLang\)/);
+  assert.match(src, /from '@baton\/i18n'/);
+  assert.equal(resolveLocale('en', 'zh-CN'), 'en');
+  assert.equal(resolveLocale('zh', 'en-US'), 'zh');
+  assert.equal(resolveLocale('auto', null), 'zh');
+  assert.equal(resolveLocale('auto', ''), 'zh');
+  assert.equal(resolveLocale('auto', 'zh-CN'), 'zh');
+  assert.equal(resolveLocale('auto', 'zh-Hant-TW'), 'zh');
+  assert.equal(resolveLocale('auto', 'en-US'), 'en');
+  assert.equal(resolveLocale('auto', 'fr-FR'), 'en');
 });

@@ -1,22 +1,24 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, api, type DeviceItem, type PairQrResult } from './api';
 import { useI18n } from './i18n';
 import { SHORTCUTS } from './Palette';
 import { setPrefs, usePrefs, type ListMode, type LocalePref, type Size, type Theme, type Width } from './prefs';
 import { ago } from './sessions';
-import { copyText, keyLabel, openShortcuts } from './ui';
+import { copyText, keyLabel, openShortcuts, toast } from './ui';
 import { UsagePanel } from './Usage';
-import { lockBrowser, retryBrowserUnpair } from '../../app/src/store/browserSession';
+import { useDesktopHost } from './desktopHost';
+import { lockBrowser, retryBrowserUnpair } from '@baton/client-core';
 import './new.css';
 import './settings.css';
 
 function Choice<T extends string>({
-  value, onChange, options, label,
+  value, onChange, options, label, disabled = false,
 }: {
   value: T;
   onChange: (v: T) => void;
   options: { id: T; label: string; note?: string }[];
   label: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="set-choice" role="radiogroup" aria-label={label}>
@@ -25,6 +27,7 @@ function Choice<T extends string>({
           key={o.id}
           type="button"
           role="radio"
+          disabled={disabled}
           aria-checked={value === o.id}
           className={`set-opt${value === o.id ? ' is-on' : ''}`}
           onClick={() => onChange(o.id)}
@@ -37,7 +40,13 @@ function Choice<T extends string>({
   );
 }
 
-export function About() {
+export function About({
+  embedded = false,
+  initialSection = 'look',
+}: {
+  embedded?: boolean;
+  initialSection?: string;
+}) {
   const prefs = usePrefs();
   const { t, locale } = useI18n();
   const [err, setErr] = useState<ApiError | null>(null);
@@ -48,11 +57,21 @@ export function About() {
   const [revokingId, setRevokingId] = useState<string | null>(null);
   const [qr, setQr] = useState<PairQrResult | null>(null);
   const [qrBusy, setQrBusy] = useState(false);
-  const [at, setAt] = useState<string>('look');
+  const [at, setAt] = useState<string>(initialSection);
   const [now] = useState(() => Date.now());
+  const desktop = useDesktopHost();
+  const [pubUrlDraft, setPubUrlDraft] = useState<string>('');
+  const pubUrlTouched = useRef(false);
+  const scrollBoxRef = useRef<HTMLDivElement | null>(null);
+
+  const syncedPublicUrl = desktop?.state?.publicUrl ?? '';
+  useEffect(() => {
+    if (!pubUrlTouched.current) setPubUrlDraft(syncedPublicUrl);
+  }, [syncedPublicUrl]);
 
   const sections = [
     { id: 'look', label: t('about.secLook') },
+    ...(desktop ? [{ id: 'desktop', label: t('about.secDesktop') }] : []),
     ...(isOwner ? [{ id: 'usage', label: t('about.secUsage') }] : []),
     { id: 'keys', label: t('about.secKeys') },
     { id: 'conn', label: t('about.secConn') },
@@ -73,7 +92,14 @@ export function About() {
   }, []);
 
   useEffect(() => {
-    const box = document.querySelector<HTMLElement>('.set');
+    if (initialSection && initialSection !== 'look') {
+      const target = scrollBoxRef.current?.querySelector(`[id="set-${initialSection}"]`);
+      target?.scrollIntoView({ behavior: 'auto', block: 'start' });
+    }
+  }, [initialSection]);
+
+  useEffect(() => {
+    const box = scrollBoxRef.current;
     if (!box) return;
     const onScroll = () => {
       if (box.scrollTop + box.clientHeight >= box.scrollHeight - 4) {
@@ -83,7 +109,7 @@ export function About() {
       const edge = box.getBoundingClientRect().top + 120;
       let cur: string = sections[0].id;
       for (const s of sections) {
-        const el = document.getElementById(`set-${s.id}`);
+        const el = box.querySelector(`[id="set-${s.id}"]`);
         if (el && el.getBoundingClientRect().top <= edge) cur = s.id;
       }
       setAt(cur);
@@ -118,7 +144,7 @@ export function About() {
     setQrBusy(true);
     setErr(null);
     try {
-      setQr(await api.mintPairQr());
+      setQr(desktop ? await desktop.mintPairQr() : await api.mintPairQr());
     } catch (e) {
       setErr(e as ApiError);
     } finally {
@@ -128,13 +154,29 @@ export function About() {
 
   const jump = (id: string) => {
     setAt(id);
-    document.getElementById(`set-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    scrollBoxRef.current?.querySelector(`[id="set-${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
+  const dState = desktop?.state ?? null;
+  const daemonRunning = dState?.daemonState === 'RunningOwned' || dState?.daemonState === 'RunningAttached';
+  const sourceLabel = dState?.daemonSource === 'desktop'
+    ? t('about.desktopSourceDesktop')
+    : dState?.daemonSource === 'service'
+      ? t('about.desktopSourceService')
+      : dState?.daemonSource === 'external'
+        ? t('about.desktopSourceExternal')
+        : daemonRunning
+          ? t('about.desktopSourceDesktop')
+          : t('about.desktopSourceStopped');
+
+  const updateState = dState?.updateState ?? 'idle';
+  const updateVer = dState?.updateVersion ?? null;
+  const updatePct = dState?.updateProgress ?? 0;
+
   return (
-    <div className="set">
+    <div ref={scrollBoxRef} className={`set${embedded ? ' is-embedded' : ''}`}>
       <div className="set-inner">
-        <h1 className="set-title">{t('about.title')}</h1>
+        {!embedded && <h1 className="set-title">{t('about.title')}</h1>}
 
         <div className="set-cols">
           <nav className="set-nav" aria-label={t('about.title')}>
@@ -163,7 +205,7 @@ export function About() {
                 <Choice<LocalePref>
                   label={t('about.language')}
                   value={prefs.locale}
-                  onChange={(locale) => setPrefs({ locale })}
+                  onChange={(loc) => setPrefs({ locale: loc })}
                   options={[
                     { id: 'auto', label: t('lang.auto') },
                     { id: 'en', label: t('lang.en') },
@@ -266,6 +308,241 @@ export function About() {
                 </div>
               )}
             </section>
+
+            {desktop && (
+              <section className="set-sec" id="set-desktop">
+                <h2 className="set-h">{t('about.secDesktop')}</h2>
+                <p className="set-p">{t('about.desktopDesc')}</p>
+
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopService')}</span>
+                    <span className="set-row-note">
+                      {sourceLabel}
+                      {dState?.batonDir ? ` · ${t('about.desktopServiceNote', { dir: dState.batonDir })}` : ''}
+                    </span>
+                  </div>
+                  <div className="set-qr-actions">
+                    {daemonRunning ? (
+                      <>
+                        <button type="button" className="set-btn" disabled={desktop.busy} onClick={() => void desktop.restartDaemon()}>
+                          {t('about.desktopRestart')}
+                        </button>
+                        <button type="button" className="set-btn" disabled={desktop.busy} onClick={() => void desktop.stopDaemon()}>
+                          {t('about.desktopStop')}
+                        </button>
+                      </>
+                    ) : (
+                      <button type="button" className="set-btn is-primary" disabled={desktop.busy} onClick={() => void desktop.startDaemon()}>
+                        {t('about.desktopStart')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopUpdate')}</span>
+                    <span className="set-row-note">
+                      {updateState === 'available' && updateVer
+                        ? t('about.desktopUpdateAvail', { ver: updateVer })
+                        : updateState === 'upToDate'
+                          ? t('about.desktopUpdateLatest', { ver: dState?.appVersion ?? version ?? '0.3.0' })
+                          : updateState === 'error' && dState?.updateError
+                            ? dState.updateError
+                            : `v${dState?.appVersion ?? version ?? '0.3.0'}${dState?.isPortable ? ' (Portable)' : ''} · ${t('about.desktopUpdateNote')}`}
+                    </span>
+                    {(updateState === 'downloading' || updateState === 'installing') && (
+                      <div className="set-update-bar" role="progressbar" aria-valuenow={updatePct} aria-valuemin={0} aria-valuemax={100}>
+                        <span style={{ width: `${Math.max(6, Math.min(100, updatePct))}%` }} />
+                      </div>
+                    )}
+                  </div>
+                  <div className="set-qr-actions">
+                    {(updateState === 'available' || updateState === 'ready') ? (
+                      <button
+                        type="button"
+                        className="set-btn is-primary"
+                        disabled={desktop.busy}
+                        onClick={() => void desktop.installUpdate()}
+                      >
+                        {t('about.desktopUpdateBtn')}
+                      </button>
+                    ) : updateState === 'downloading' ? (
+                      <button type="button" className="set-btn" disabled>
+                        {t('about.desktopUpdateBusy', { pct: updatePct })}
+                      </button>
+                    ) : updateState === 'installing' ? (
+                      <button type="button" className="set-btn" disabled>
+                        {t('about.desktopUpdateInstalling')}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="set-btn"
+                        disabled={desktop.busy || updateState === 'checking'}
+                        onClick={() => void desktop.checkUpdate()}
+                      >
+                        {updateState === 'checking' ? t('about.desktopUpdateChecking') : t('about.desktopUpdateCheck')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopAutostart')}</span>
+                    <span className="set-row-note">{t('about.desktopAutostartNote')}</span>
+                  </div>
+                  <Choice<'off' | 'on'>
+                    label={t('about.desktopAutostart')}
+                    disabled={desktop.busy || !dState}
+                    value={dState?.autostart ? 'on' : 'off'}
+                    onChange={(v) => void desktop.setAutostart(v === 'on')}
+                    options={[
+                      { id: 'off', label: t('about.desktopOff') },
+                      { id: 'on', label: t('about.desktopOn') },
+                    ]}
+                  />
+                </div>
+
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopWriteAccess')}</span>
+                    <span className="set-row-note">{t('about.desktopWriteAccessNote')}</span>
+                  </div>
+                  <Choice<'off' | 'on'>
+                    label={t('about.desktopWriteAccess')}
+                    disabled={desktop.busy || !dState}
+                    value={dState?.allowSend ? 'on' : 'off'}
+                    onChange={(v) => void desktop.setAllowSend(v === 'on')}
+                    options={[
+                      { id: 'off', label: t('about.sendOff') },
+                      { id: 'on', label: t('about.sendOn') },
+                    ]}
+                  />
+                </div>
+
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopScope')}</span>
+                    <span className="set-row-note">
+                      {t('about.desktopScopeNote')}
+                      {(() => {
+                        const addrs = [dState?.lanIp, dState?.tailscaleIp].filter(Boolean);
+                        return addrs.length && dState ? ` (${addrs.map((ip) => `${ip}:${dState.port}`).join(' · ')})` : '';
+                      })()}
+                    </span>
+                  </div>
+                  {(() => {
+                    const bh = dState?.bindHost ?? '127.0.0.1';
+                    const isCustom = bh !== '127.0.0.1' && bh !== '0.0.0.0';
+                    const scopeVal: 'local' | 'lan' | 'custom' = bh === '0.0.0.0' ? 'lan' : isCustom ? 'custom' : 'local';
+                    return (
+                      <Choice<'local' | 'lan' | 'custom'>
+                        label={t('about.desktopScope')}
+                        disabled={desktop.busy || !dState}
+                        value={scopeVal}
+                        onChange={(v) => {
+                          if (v === 'custom') return;
+                          void desktop.setNetworkScope(v === 'lan' ? '0.0.0.0' : '127.0.0.1');
+                        }}
+                        options={[
+                          { id: 'local', label: t('about.desktopLocalOnly') },
+                          { id: 'lan', label: t('about.desktopLan') },
+                          ...(isCustom ? [{ id: 'custom' as const, label: bh }] : []),
+                        ]}
+                      />
+                    );
+                  })()}
+                </div>
+
+                <div className="set-row set-row-stack">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopPublicUrl')}</span>
+                    <span className="set-row-note">
+                      {dState?.namedTunnelName
+                        ? (dState.namedTunnelActive
+                          ? t('about.desktopNamedActive', { name: dState.namedTunnelName })
+                          : t('about.desktopNamedIdle', { name: dState.namedTunnelName }))
+                        : t('about.desktopPublicUrlNote')}
+                    </span>
+                  </div>
+                  <div className="set-url-row">
+                    <input
+                      type="url"
+                      className="set-input"
+                      placeholder="https://baton.example.com"
+                      value={pubUrlDraft}
+                      onChange={(e) => { pubUrlTouched.current = true; setPubUrlDraft(e.target.value); }}
+                    />
+                    <button
+                      type="button"
+                      className="set-btn"
+                      disabled={desktop.busy}
+                      onClick={() => {
+                        void desktop.savePublicUrl(pubUrlDraft.trim()).then((ok) => {
+                          if (ok) {
+                            pubUrlTouched.current = false;
+                            toast(t('about.desktopSaved'));
+                          }
+                        });
+                      }}
+                    >
+                      {t('about.desktopSave')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopTunnel')}</span>
+                    <span className="set-row-note">
+                      {dState?.tunnelActive && dState.tunnelUrl
+                        ? `${dState.tunnelUrl}${dState.quickTunnelSource && dState.quickTunnelSource !== 'desktop' ? ` (${dState.quickTunnelSource})` : ''}`
+                        : dState?.tunnelError || t('about.desktopTunnelNote')}
+                    </span>
+                  </div>
+                  <div className="set-qr-actions">
+                    {dState?.tunnelActive && dState.tunnelUrl && (
+                      <button
+                        type="button"
+                        className="set-btn"
+                        onClick={() => copyText(dState.tunnelUrl as string, t('about.qrCopyUrl'))}
+                      >
+                        {t('about.qrCopyUrl')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="set-btn"
+                      disabled={desktop.busy}
+                      onClick={() => void desktop.toggleTunnel()}
+                    >
+                      {dState?.tunnelActive ? t('about.desktopTunnelStop') : t('about.desktopTunnelStart')}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="set-row">
+                  <div className="set-row-text">
+                    <span className="set-row-label">{t('about.desktopTools')}</span>
+                    <span className="set-row-note">{t('about.desktopToolsNote')}</span>
+                  </div>
+                  <div className="set-qr-actions">
+                    <button type="button" className="set-btn" onClick={desktop.openDiagnostics}>
+                      {t('about.desktopDoctor')}
+                    </button>
+                    <button type="button" className="set-btn" onClick={desktop.openLogs}>
+                      {t('about.desktopLogs')}
+                    </button>
+                    <button type="button" className="set-btn" onClick={desktop.openDataDir}>
+                      {t('about.desktopDataDir')}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {isOwner && (
               <section className="set-sec" id="set-usage">
@@ -373,8 +650,20 @@ export function About() {
                           <button type="button" className="set-btn" onClick={() => copyText(qr.code, t('about.qrCopyCode'))}>
                             {t('about.qrCopyCode')}
                           </button>
-                          {qr.pairUrl && (
-                            <button type="button" className="set-btn" onClick={() => copyText(qr.pairUrl as string, t('about.qrCopyUrl'))}>
+                          {(dState?.effectivePublicUrl || dState?.tunnelUrl || qr.pairUrl) && (
+                            <button
+                              type="button"
+                              className="set-btn"
+                              onClick={() => {
+                                const base = dState?.effectivePublicUrl || dState?.tunnelUrl;
+                                copyText(
+                                  base
+                                    ? `${base.replace(/\/+$/, '')}/pair?c=${qr.code}`
+                                    : (qr.pairUrl as string),
+                                  t('about.qrCopyUrl'),
+                                );
+                              }}
+                            >
                               {t('about.qrCopyUrl')}
                             </button>
                           )}

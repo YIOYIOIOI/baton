@@ -4,17 +4,17 @@
 
 import fs from 'node:fs';
 import { pageEvents } from '../../paginate.js';
-import { createFollower } from '../../follow.js';
+import { parseAfterCursor, readEventsAfter, statFileIdentity } from '../../infra/fs/follower.js';
+import { streamSessionV1 } from '../sse/hub-gateway.js';
 import { eventsForFull } from '../../wire.js';
-import { previousLineEnd, readLineAt, parseLines } from '../../jsonl.js';
-import { createSseStream } from '../sse.js';
-import { getModel, getEffort } from '../../runtime/prefs.js';
-import { listTurns, latestTurn, runningKeys } from '../../runtime/turns.js';
+import { readLineAt, parseLines } from '../../jsonl.js';
+import { getModel, getEffort, getSessionPref, getArchiveMap, setArchiveOverride } from '../../runtime/prefs.js';
+import { listTurns, runningKeys } from '../../runtime/turns.js';
 import { liveStates } from '../../runtime/live.js';
-import { subscribeTurns } from '../../runtime/bus.js';
 import { listQueue } from '../../runtime/queue.js';
 import { pendingAsk } from '../../ask/store.js';
 import { supportsLocalTerminal } from '../../agent/terminal.js';
+import { detectSessionConfig } from '../../session-config-detect.js';
 import { errorBody } from '../errors.js';
 
 // members 里含本机绝对路径，不能原样透给客户端
@@ -29,11 +29,12 @@ function publicTurn(turn) {
   return visible;
 }
 
-export function listSessions(repo, { running = runningKeys(), principal = null, live = liveStates() } = {}) {
+export function listSessions(repo, { running = runningKeys(), principal = null, live = liveStates(), archives = null } = {}) {
   // 可选工作目录的快捷列表。**纯加字段，不改旧结构**——客户端不接也不会坏。
   const cwds = [...visibleCwds(repo)];
   // 访客零会话时这里必须非空，否则他的新建选单是空的，压根开不了头
   for (const r of principal?.roots ?? []) if (!cwds.includes(r)) cwds.push(r);
+  const archiveMap = archives ?? getArchiveMap();
 
   /*
     那一行左边的圆点，两个来源合起来：
@@ -57,8 +58,11 @@ export function listSessions(repo, { running = runningKeys(), principal = null, 
       members: c.members.map((m) => {
         const here = live.get(m.providerId) ?? null;
         const isRunning = running.has(m.key) || here === 'busy';
+        const archiveOverride = archiveMap.get(m.key);
+        const pub = publicMember(m);
         return {
-          ...publicMember(m),
+          ...pub,
+          isArchived: archiveOverride !== undefined ? archiveOverride : Boolean(pub.isArchived),
           running: isRunning,
           // 纯加字段：旧客户端不读它也不会坏
           waiting: !isRunning && here === 'waiting',
@@ -69,7 +73,23 @@ export function listSessions(repo, { running = runningKeys(), principal = null, 
   };
 }
 
-export async function getEvents(repo, key, { before, limit }) {
+/** 在 Baton 内归档或取消归档指定会话（覆盖 Claude/Codex/Antigravity 全部 agent）。 */
+export function setSessionArchived({ repo, config, key, archived, storeDir = undefined }) {
+  if (config?.allowSend !== true) {
+    return {
+      status: 403,
+      body: errorBody('send_disabled', '只读模式下不能归档或取消归档会话。', '请使用有写入权限的身份。'),
+    };
+  }
+  const member = repo.getSession(key);
+  if (!member) {
+    return { status: 404, body: errorBody('unknown_session', `找不到会话 ${key}。`, '返回列表刷新一次。') };
+  }
+  const saved = setArchiveOverride(key, Boolean(archived), storeDir ? { dir: storeDir } : {});
+  return { status: 200, body: { key, archived: saved } };
+}
+
+export async function getEvents(repo, key, { before, after, limit }) {
   const member = repo.getSession(key);
   if (!member) {
     return {
@@ -78,8 +98,45 @@ export async function getEvents(repo, key, { before, limit }) {
         '返回列表刷新一次——该会话文件可能已被删除或重命名。'),
     };
   }
-  // 游标是字节偏移。给了就必须是非负整数：原来直接 Number()，`?before=abc`
-  // 变成 NaN 一路传到 Buffer.alloc(NaN)，把守护进程整个打挂（2026-10-01 审查）
+  // Forward catchup: ?after=<fileId>:<offset>&limit=N (§9.3)
+  if (after !== undefined && after !== null && after !== '') {
+    const parsedAfter = parseAfterCursor(String(after));
+    if (!parsedAfter) {
+      return {
+        status: 400,
+        body: errorBody('bad_cursor', `续传游标 ${JSON.stringify(String(after))} 格式无效。`,
+          '应为 <fileId>:<offset>，请原样传入 snapshot 或事件中的 cursor。'),
+      };
+    }
+    const res = await readEventsAfter(member, {
+      fileId: parsedAfter.fileId,
+      offset: parsedAfter.offset,
+      limit: Math.min(Math.max(Math.trunc(Number(limit)) || 200, 1), 1000),
+    });
+    if (res.missing) {
+      return { status: 404, body: errorBody('session_gone', '会话文件已不存在。', '返回列表刷新一次。') };
+    }
+    if (res.stale) {
+      return {
+        status: 409,
+        body: {
+          ...errorBody('cursor_stale'),
+          cursor: res.cursor,
+        },
+      };
+    }
+    return {
+      status: 200,
+      body: {
+        events: res.events,
+        cursor: res.cursor,
+        hasMore: Boolean(res.hasMore),
+        gap: Boolean(res.gap),
+        nextBefore: res.nextBefore,
+      },
+    };
+  }
+  // Backward pagination: ?before=<offset>&limit=N
   const given = before !== undefined && before !== null && before !== '';
   const at = intOrNull(before);
   if (given && (at === null || at < 0)) {
@@ -93,7 +150,14 @@ export async function getEvents(repo, key, { before, limit }) {
     before: given ? at : null,
     limit: Math.min(Math.max(Math.trunc(Number(limit)) || 50, 1), 200),
   });
-  return { status: 200, body: page };
+  const stat = statFileIdentity(member.file);
+  return {
+    status: 200,
+    body: {
+      ...page,
+      cursor: stat ? { fileId: stat.fileId, offset: page.endOffset ?? stat.size } : null,
+    },
+  };
 }
 
 // URLSearchParams.get() 对缺失的参数返回 **null**，而 `Number(null) === 0`——
@@ -222,160 +286,22 @@ export function resumeOffset({ header, query, size }) {
 }
 
 const MAX_STREAMS_PER_SESSION = 16;
-const activeStreams = new Map();
 
 /**
- * @param resume `{ header, query }`——客户端给的续传位置，见 `resumeOffset`。
+ * Stream a session over SSE v1 (`GET /api/v1/sessions/:key/stream`, §6.3, §9.3).
  */
 export function streamSession(repo, key, res, {
-  now = () => Date.now(), resume = null, maxStreams = MAX_STREAMS_PER_SESSION,
-  auth = null, deviceId = null, principalId = null, isLegacy = false,
+  resume = null, maxStreams = MAX_STREAMS_PER_SESSION,
+  auth = null, deviceId = null, principalId = null,
 } = {}) {
-  const member = repo.getSession(key);
-  if (!member) {
-    return {
-      status: 404,
-      body: errorBody('unknown_session', `找不到会话 ${key}。`, '返回列表刷新一次。'),
-    };
-  }
-
-  const currentCount = activeStreams.get(key) ?? 0;
-  if (currentCount >= maxStreams) {
-    return {
-      status: 429,
-      body: errorBody('too_many_streams', '该会话的实时连接数已达到上限。', '关闭多余的标签页或客户端窗口后再试。'),
-    };
-  }
-  activeStreams.set(key, currentCount + 1);
-  let released = false;
-  const releaseStream = () => {
-    if (released) return;
-    released = true;
-    const n = (activeStreams.get(key) ?? 1) - 1;
-    if (n <= 0) activeStreams.delete(key);
-    else activeStreams.set(key, n);
-  };
-
-  // 当前轮次只在建流时读一次盘，之后全靠总线更新。
-  // 不在每次心跳里读：latestTurn 走 listTurns，会把该会话所有轮次文件整个读一遍，
-  // 跑过几十轮之后就是每 15 秒几十次 IO——为了一个秒表不值得。
-  let current = latestTurn(key);
-  let sse = null;
-  let unsubscribe = () => {};
-  let unsubRevoke = () => {};
-  let follower = null;
-
-  const terminateRevoked = () => {
-    releaseStream();
-    unsubRevoke();
-    unsubscribe();
-    follower?.stop();
-    sse?.close();
-    try {
-      res.destroy?.();
-    } catch {
-      // ignore
-    }
-  };
-
-  sse = createSseStream(res, {
-    tick: () => {
-      if (auth?.isSessionValid && !auth.isSessionValid({ deviceId, principalId, isLegacy })) {
-        terminateRevoked();
-        return null;
-      }
-      const running = current?.status === 'running';
-      return {
-        turnId: current?.turnId ?? null,
-        running,
-        elapsedMs: running ? now() - current.startedAt : 0,
-        ...(running && current.canStop === false ? { canStop: false } : {}),
-        ...(running && current.stopReason ? { stopping: true } : {}),
-        // 队列没有自己的事件通道，而它是运行态的一部分：不捎上的话，
-        // 「在另一台设备上排了一条」这边永远看不见，而「电脑上也能看到手机上
-        // 新建的活」正是本项目的目标之一。搭已有的心跳走，零额外请求，
-        // 且每 15 秒自我纠偏一次——某个 turn_end 漏了也能自动回正。
-        queued: listQueue(key).length,
-      };
-    },
+  const lastEventId = resume?.header ?? resume?.query ?? null;
+  return streamSessionV1(repo, key, res, {
+    lastEventId,
+    maxStreams,
+    auth,
+    deviceId,
+    principalId,
   });
-
-  if (auth?.onRevoke) {
-    unsubRevoke = auth.onRevoke((ev) => {
-      const revokedThisDevice = deviceId && ev?.deviceId && ev.deviceId === deviceId;
-      const revokedLegacy = isLegacy && !ev?.deviceId && ev?.principalId && ev.principalId === principalId;
-      if (revokedThisDevice || revokedLegacy) terminateRevoked();
-    });
-  }
-
-  /*
-    断线重连时把空洞补上。
-
-    客户端带着「我上次看到的字节偏移」回来（`Last-Event-ID` 头，浏览器自动带；
-    自拼 SSE 的客户端显式带），follower 就从那儿开始重放，而不是从文件末尾。
-    不这么做的话，断开期间写进 transcript 的事件谁都不会再发一遍——实测
-    27.5% 的轮次单轮就超过 50 个事件，手机端那个「补拉最近 50 条」根本兜不住，
-    而网页端压根没有补拉。
-
-    **每帧带上 `id`**：值是这一帧最后一条记录的结束偏移，也就是下次要从哪儿接。
-    浏览器原生 EventSource 会把它记下来并在重连时自动回传，所以网页端不用改。
-  */
-  let size = 0;
-  try {
-    size = fs.statSync(member.file).size;
-  } catch {
-    size = 0;
-  }
-  const resumeRequest = { header: resume?.header ?? null, query: resume?.query ?? null };
-  function follow(at) {
-    if (released || sse.closed) return;
-    follower = createFollower(member, (events) => {
-      const last = events[events.length - 1];
-      sse.send('events', { events }, last?.offset === undefined ? null : follower.offset);
-    }, { fromOffset: at.from, alignFirstRead: at.clamped });
-    if (at.clamped) sse.send('gap', { from: at.from, droppedBefore: at.from });
-    follower.start();
-  }
-  const at = resumeOffset({ ...resumeRequest, size });
-  if (at.clamped) {
-    // The byte budget counts complete records. A long unfinished record cannot be recovered from history.
-    const requested = Number(resumeRequest.header || resumeRequest.query);
-    void previousLineEnd(member.file, size, requested + MAX_REPLAY_BYTES, () => released)
-      .then((end) => follow(resumeOffset({ ...resumeRequest, size: end })),
-        () => follow({ from: null, clamped: false }));
-  } else follow(at);
-
-  // 运行轴只认这一路，不从 transcript 推——Claude 的 transcript 里压根没有终态记录。
-  //
-  // `ask` / `ask_end` 搭同一条总线走（bus 的载荷本来就是不透明的），但
-  // **不能更新 `current`**：那是秒表和运行轴的锚，被一张问题卡覆盖掉的话，
-  // 心跳里的 turnId 与 elapsedMs 会当场错乱。
-  unsubscribe = subscribeTurns(key, ({ type, turn }) => {
-    if (type === 'turn_start' || type === 'turn_end' || type === 'turn_control') {
-      current = turn;
-      sse.send(type, publicTurn(turn));
-      if (type === 'turn_end' && runningKeys().has(key)) {
-        current = latestTurn(key);
-        if (current?.status === 'running') sse.send('turn_start', publicTurn(current));
-      }
-    } else sse.send(type, turn);
-  });
-
-  // 建流即补一帧当前轮次：手机断连是常态，重连后不能等到下一次状态变化
-  // 才知道现在在跑什么——那期间秒表和运行轴都是空的。
-  if (current) sse.send(current.status === 'running' ? 'turn_start' : 'turn_end', publicTurn(current));
-  // 同理补一帧待答问题。断线期间 agent 正好问了一句的话，重连后这张卡必须自己回来
-  const waiting = pendingAsk(key);
-  if (waiting) sse.send('ask', waiting);
-
-  res.on('close', () => {
-    releaseStream();
-    unsubRevoke();
-    unsubscribe();
-    follower?.stop();
-    sse.close();
-  });
-  return null; // 响应已被 SSE 接管
 }
 
 /**
@@ -394,7 +320,8 @@ export function visibleCwds(repo) {
 // 客户端重连先拉这个，再订阅 SSE——手机断连是常态不是异常（spec §12）。
 export function sessionState({
   repo, key, turns = (k) => listTurns(k), queue = listQueue,
-  prefs = { get: getModel, effort: getEffort }, live = liveStates,
+  prefs = { get: getModel, effort: getEffort, full: getSessionPref }, live = liveStates,
+  detect = detectSessionConfig,
 }) {
   const member = repo.getSession(key);
   if (!member) {
@@ -405,6 +332,10 @@ export function sessionState({
   // 排队中的消息也是运行态的一部分。不透出来，用户就会以为自己那条发丢了，
   // 然后再发一条——于是排了两条一样的。
   const queued = queue(key).map((i) => ({ id: i.id, text: i.text, queuedAt: i.queuedAt }));
+  const savedModel = prefs.get(key);
+  const savedEffort = prefs.effort?.(key) ?? null;
+  const fullPref = prefs.full ? prefs.full(key) : null;
+  const detected = detect ? detect(member) : { model: null, effort: null };
   return {
     status: 200,
     body: {
@@ -423,9 +354,14 @@ export function sessionState({
       lastEventTs: member.lastTs ?? null,
       // null = 没选过，跟 agent 自己的默认走。不在这里替换成猜测值：
       // 「没选过」和「选了正好等于默认的那个」在 UI 上要显示得不一样。
-      model: prefs.get(key),
+      model: savedModel,
       // 同上：null = 没选过。**纯加字段**，旧客户端不读它也不会坏。
-      effort: prefs.effort?.(key) ?? null,
+      effort: savedEffort,
+      // 从 agent 会话记录 / 注册表读出的上一次实际使用的模型和强度，用于已有会话自动预选
+      detectedModel: detected?.model ?? null,
+      detectedEffort: detected?.effort ?? null,
+      modelExplicit: Boolean(fullPref?.modelExplicit || savedModel),
+      effortExplicit: Boolean(fullPref?.effortExplicit || savedEffort),
       agent: member.agent,
       /*
         现在有没有一道选择题在等人答。

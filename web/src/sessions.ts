@@ -173,3 +173,57 @@ export function group(chains: Chain[], filter: Filter, showArchived: boolean, q:
   groups.sort((a, b) => b.latest - a.latest);
   return groups;
 }
+
+/**
+ * 将项目分组按「置顶区」与「普通区」严格隔离排序。
+ * 置顶区按 `pinned` 数组顺序排；普通区优先遵循 `groupOrder` 手动排序，未排过的新项目按最近活动在前。
+ */
+export function sortGroups(
+  groups: Group[],
+  pinned: readonly string[],
+  groupOrder: readonly string[] = [],
+): Group[] {
+  const pinIdx = new Map<string, number>();
+  pinned.forEach((k, i) => { if (!pinIdx.has(k)) pinIdx.set(k, i); });
+  const ordIdx = new Map<string, number>();
+  groupOrder.forEach((k, i) => { if (!ordIdx.has(k)) ordIdx.set(k, i); });
+
+  const pinnedGroups: Group[] = [];
+  const normalGroups: Group[] = [];
+  for (const g of groups) {
+    if (pinIdx.has(g.key)) pinnedGroups.push(g);
+    else normalGroups.push(g);
+  }
+  pinnedGroups.sort((a, b) => (pinIdx.get(a.key) ?? Infinity) - (pinIdx.get(b.key) ?? Infinity));
+  normalGroups.sort((a, b) => {
+    const ai = ordIdx.get(a.key);
+    const bi = ordIdx.get(b.key);
+    if (ai !== undefined && bi !== undefined) return ai - bi;
+    if (ai !== undefined) return 1;
+    if (bi !== undefined) return -1;
+    return b.latest - a.latest;
+  });
+  return [...pinnedGroups, ...normalGroups];
+}
+
+/**
+ * 在同一分区（置顶区或普通区）内拖动重排项目顺序。
+ * 若 fromKey 或 toKey 不在同一列表内，原样返回，保证置顶与普通分区严格隔离。
+ */
+export function reorderGroupKeys(
+  keys: readonly string[],
+  fromKey: string,
+  toKey: string,
+  place: 'before' | 'after',
+): string[] {
+  if (!fromKey || !toKey || fromKey === toKey) return [...keys];
+  const fromIdx = keys.indexOf(fromKey);
+  const toIdx = keys.indexOf(toKey);
+  if (fromIdx < 0 || toIdx < 0) return [...keys];
+  const next = keys.filter((k) => k !== fromKey);
+  const targetIdx = next.indexOf(toKey);
+  if (targetIdx < 0) return [...keys];
+  const insertAt = place === 'after' ? targetIdx + 1 : targetIdx;
+  next.splice(insertAt, 0, fromKey);
+  return next;
+}

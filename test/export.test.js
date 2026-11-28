@@ -32,7 +32,7 @@ test('renderSessionMarkdown 渲染对话正文、折叠工具调用与元信息'
   assert.match(md, /Read/);
 });
 
-test('GET /api/sessions/:key/export 返回 Markdown 下载并遵守访客作用域隔离', async () => {
+test('GET /api/v1/sessions/:key/export 返回 Markdown 下载并遵守访客作用域隔离', async () => {
   const claudeRoot = tmpDir();
   const id = 'aaaaaaaa-0000-0000-0000-000000000010';
   const sessionCwd = tmpDir();
@@ -52,12 +52,12 @@ test('GET /api/sessions/:key/export 返回 Markdown 下载并遵守访客作用�
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    const denied = await fetch(`${base}/api/sessions/${encodeURIComponent(key)}/export`, {
+    const denied = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(key)}/export`, {
       headers: { authorization: `Bearer ${guestBearer}` },
     });
     assert.equal(denied.status, 404);
 
-    const res = await fetch(`${base}/api/sessions/${encodeURIComponent(key)}/export`, {
+    const res = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(key)}/export`, {
       headers: { authorization: `Bearer ${TOKEN}` },
     });
     assert.equal(res.status, 200);

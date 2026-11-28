@@ -231,11 +231,71 @@
   color: var(--tx-secondary);
 }
 
+.conv-conn {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  color: var(--tx-warning);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.conv-conn.is-unreachable,
+.conv-conn.is-unauthorized,
+.conv-conn.is-intercepted {
+  color: var(--tx-danger);
+}
+
+.conv-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border-radius: var(--r-sm);
+  background: var(--bg-sunken);
+  color: var(--tx-secondary);
+  font-size: 12.5px;
+}
+
+.conv-banner.is-info {
+  background: var(--accent-soft);
+  color: var(--tx-primary);
+}
+
+.conv-banner-link {
+  flex: none;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.conv-caughtup {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0;
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.conv-caughtup::before,
+.conv-caughtup::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--accent) 28%, transparent);
+}
+
 /* ── 消息 ───────────────────────────────────────────────────────────────── */
 
-/* 20px 在「一段话 + 一行工具」交替时太空了，正文和它下面那行像两块无关的东西 */
+/* 对齐 Claude Code 桌面版的紧凑节奏：正文与工具行保持紧贴，不拉散阅读焦点 */
 .msg {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   display: flex;
 }
 
@@ -245,8 +305,8 @@
  */
 .msg-user {
   justify-content: flex-end;
-  margin-top: 26px;
-  margin-bottom: 16px;
+  margin-top: 20px;
+  margin-bottom: 14px;
 }
 
 .conv-inner > .msg-user:first-child,
@@ -257,8 +317,8 @@
 /* 用户：靠右的墨色气泡，宽度封顶。短句就该是短气泡，不要拉成整行 */
 .msg-user .msg-body {
   max-width: min(76%, 620px);
-  padding: 10px 16px;
-  border-radius: 20px 20px 6px 20px;
+  padding: 8px 14px;
+  border-radius: 16px 16px 5px 16px;
   background: var(--bubble);
   color: var(--bubble-tx);
 }
@@ -271,15 +331,15 @@
 }
 
 .msg-system .msg-body {
-  font-size: 13.5px;
+  font-size: 13px;
   color: var(--tx-tertiary);
 }
 
 /* ── 思考 ───────────────────────────────────────────────────────────────── */
 
 .think {
-  margin: 0 0 12px;
-  font-size: 13.5px;
+  margin: 0 0 8px;
+  font-size: 13px;
   color: var(--tx-tertiary);
 }
 
@@ -322,28 +382,30 @@
 }
 
 .think > .md {
-  margin-top: 6px;
-  padding: 2px 0 2px 14px;
+  margin-top: 5px;
+  padding: 2px 0 2px 12px;
   border-left: 2px solid var(--bd-hairline);
-  font-size: 13.5px;
+  font-size: 13px;
+  line-height: 1.52;
   color: var(--tx-tertiary);
 }
 
 /* ── markdown ───────────────────────────────────────────────────────────── */
 
 /*
-  正文尺寸。**对着 Claude 原生收过一档**——owner：「网页的字太大了，字和命令的
-  间距也太大了」。原来 15.5/1.75 在宽屏上一段话就占掉半屏，而这一页的主角是
-  「一段话 + 一行过程」的交替节奏，字一大节奏就散了。
+  正文尺寸：对齐 Claude Code 桌面版（约 14px / 1.55 行高），在宽屏长对话中
+  保持高信息密度与清晰扫描节奏，避免大字号把一段话撑成半屏。
 */
 .md {
-  font-size: 14.5px;
-  line-height: 1.68;
+  font-size: 14px;
+  line-height: 1.56;
   color: var(--tx-primary);
   overflow-wrap: anywhere;
 }
 
 .msg-user .md {
+  font-size: 13.5px;
+  line-height: 1.52;
   color: inherit;
 }
 
@@ -356,32 +418,32 @@
 }
 
 .md p {
-  margin: 0 0 9px;
+  margin: 0 0 8px;
 }
 
 .md h1,
 .md h2,
 .md h3,
 .md h4 {
-  margin: 24px 0 10px;
-  line-height: 1.3;
+  margin: 16px 0 6px;
+  line-height: 1.35;
   letter-spacing: -0.015em;
   font-weight: 700;
 }
 
-.md h1 { font-size: 1.38em; }
-.md h2 { font-size: 1.22em; }
-.md h3 { font-size: 1.08em; }
+.md h1 { font-size: 1.28em; }
+.md h2 { font-size: 1.16em; }
+.md h3 { font-size: 1.06em; }
 .md h4 { font-size: 1em; }
 
 .md ul,
 .md ol {
-  margin: 0 0 12px;
-  padding-left: 1.5em;
+  margin: 0 0 8px;
+  padding-left: 1.4em;
 }
 
 .md li {
-  margin: 3px 0;
+  margin: 2px 0;
 }
 
 .md li::marker {
@@ -390,18 +452,18 @@
 
 .md li > ul,
 .md li > ol {
-  margin: 3px 0;
+  margin: 2px 0;
 }
 
 .md blockquote {
-  margin: 0 0 12px;
-  padding: 2px 0 2px 16px;
+  margin: 0 0 9px;
+  padding: 2px 0 2px 13px;
   border-left: 3px solid var(--bd-strong);
   color: var(--tx-secondary);
 }
 
 .md hr {
-  margin: 22px 0;
+  margin: 16px 0;
   border: 0;
   border-top: 1px solid var(--bd-hairline);
 }
@@ -414,24 +476,24 @@
 
 /* 行内代码。**不换字号**——换了会把行高顶乱，一段里有几个就晃几下 */
 .md code {
-  padding: 1.5px 5px;
+  padding: 1px 4.5px;
   border-radius: var(--r-xs);
   background: var(--bg-sunken);
   font-family: var(--font-mono);
-  font-size: 0.87em;
+  font-size: 0.86em;
 }
 
 .md-pre {
   position: relative;
-  margin: 2px 0 14px;
-  padding: 14px 16px;
+  margin: 2px 0 10px;
+  padding: 11px 14px;
   border-radius: var(--r-md);
   background: var(--bg-sunken);
   box-shadow: inset 0 0 0 1px var(--bd-hairline);
   overflow-x: auto;
   font-family: var(--font-mono);
-  font-size: 13px;
-  line-height: 1.65;
+  font-size: 12.5px;
+  line-height: 1.55;
 }
 
 /* 块级代码里的 code 要退掉行内那层背景和内边距，否则会套两层 */
@@ -1281,17 +1343,15 @@
 }
 
 /*
-  agent 正文走衬线，和 App 端同一个设计（见 tokens.css 的 --font-serif）。
-  **只给 agent 的正文**：用户那句在气泡里、工具输出是等宽，它们不是"读物"。
-
-  行高比无衬线时略松：衬线字在屏幕上更需要呼吸，这也是 App 端那边的值。
+  agent 正文字号与行距收紧到和 Claude Code 桌面版一致的阅读密度（14px / 1.58），
+  保留拉丁衬线 + 中文无衬线的优雅回退，同时不再把段落撑得过高。
 */
 .msg-agent .md p,
 .msg-agent .md li,
 .msg-agent .md blockquote {
   font-family: var(--font-serif);
-  font-size: 15.5px;
-  line-height: 1.72;
+  font-size: 14px;
+  line-height: 1.58;
 }
 
 /* 标题跟着走，但不放大——它们已经有字号层级了 */

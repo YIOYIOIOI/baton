@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { linuxProcess } from '../runtime/processIdentity.js';
+import { linuxProcess, processBirth } from '../runtime/processIdentity.js';
+import { log } from '../infra/log.js';
 
 // A detached child leads its own POSIX session and process group. Track birth identities
 // before signalling, so a recycled numeric group ID cannot become an escalation target.
@@ -29,7 +30,7 @@ function groupMembers(group) {
 }
 
 export function makeChildTree(child, { platform = process.platform, graceMs = 1000,
-  signal = process.kill.bind(process), members = groupMembers, spawnKiller = spawn, report = (message) => console.warn(message) } = {}) {
+  signal = process.kill.bind(process), members = groupMembers, spawnKiller = spawn, report = (message) => log.warn('child_tree.warn', { message }) } = {}) {
   const pid = child.pid;
   const validPid = Number.isInteger(pid) && pid > 0;
   const windows = platform === 'win32';
@@ -137,4 +138,72 @@ export function childTree(child) {
 export function killChildTree(child) {
   if (!child || (!controls.has(child) && (child.exitCode != null || child.signalCode != null))) return;
   childTree(child).stop();
+}
+
+/**
+ * Stop an orphaned process tree across daemon restarts ONLY after verifying its recorded birth identity (Q6② / §5.2).
+ * Refuses to signal if `turn.childStarted` is absent or does not match the live PID's birth timestamp.
+ *
+ * @param {number} pid
+ * @param {{ childStarted?: string | null, childGroup?: number | null }} turn
+ * @param {{ platform?: string, graceMs?: number, signal?: typeof process.kill, birthOf?: (pid: number) => string | null,
+ *   spawnKiller?: typeof spawn, report?: (message: string) => void }} [opts]
+ * @returns {{ ok: boolean, alive: boolean, reason?: string }}
+ */
+export function killVerifiedOrphan(pid, turn, {
+  platform = process.platform,
+  graceMs = 1000,
+  signal = process.kill.bind(process),
+  birthOf = processBirth,
+  spawnKiller = spawn,
+  report = (message) => log.warn('orphan_kill.warn', { message }),
+} = {}) {
+  if (!Number.isInteger(pid) || pid <= 0 || !turn?.childStarted) {
+    return { ok: false, alive: false, reason: 'missing_verified_identity' };
+  }
+  const probe = (target) => {
+    try { signal(target, 0); return true; } catch (err) { return err.code === 'EPERM'; }
+  };
+  const liveBirth = probe(pid) ? birthOf(pid) : null;
+  if (!liveBirth) {
+    // Leader exited; check detached POSIX process group if applicable, otherwise already gone
+    const groupAlive = platform !== 'win32' && turn.childGroup === pid && probe(-pid);
+    if (!groupAlive) return { ok: false, alive: false, reason: 'already_exited' };
+    // Never blindly signal a recycled group without verified leader birth
+    return { ok: false, alive: true, reason: 'unverified_group' };
+  }
+  if (liveBirth !== turn.childStarted) {
+    return { ok: false, alive: false, reason: 'pid_reused' };
+  }
+
+  if (platform === 'win32') {
+    const cmd = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    try {
+      const killer = spawnKiller(cmd, ['/pid', String(pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
+      killer.unref?.();
+      killer.once('error', (err) => report(`终止孤儿进程树 ${pid} 失败（${err.message}）。`));
+      return { ok: true, alive: true };
+    } catch (err) {
+      report(`终止孤儿进程树 ${pid} 失败（${err.message}）。`);
+      return { ok: false, alive: true, reason: err.code ?? err.message };
+    }
+  }
+
+  const target = turn.childGroup === pid ? -pid : pid;
+  try {
+    signal(target, 'SIGTERM');
+  } catch (err) {
+    if (err.code === 'ESRCH') return { ok: false, alive: false, reason: 'already_exited' };
+    report(`向孤儿进程 ${target} 发送 SIGTERM 失败（${err.code ?? err.message}）。`);
+    return { ok: false, alive: true, reason: err.code ?? err.message };
+  }
+  const escalate = setTimeout(() => {
+    try {
+      if (probe(pid) && birthOf(pid) === turn.childStarted) signal(target, 'SIGKILL');
+    } catch {
+      // already exited
+    }
+  }, graceMs);
+  escalate.unref?.();
+  return { ok: true, alive: true };
 }

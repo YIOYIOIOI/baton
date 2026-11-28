@@ -21,9 +21,9 @@ test('模型和思考强度同时受全局只读、访客只读与目录授权�
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     try {
       for (const [name, value, read] of [['model', 'selected-model', getModel], ['effort', 'high', getEffort]]) {
-        const url = `http://127.0.0.1:${server.address().port}/api/sessions/${encodeURIComponent(key)}/${name}`;
+        const url = `http://127.0.0.1:${server.address().port}/api/v1/sessions/${encodeURIComponent(key)}/${name}`;
         for (const [bearer, expected] of [[guestToken, 403], [outsideToken, allowSend ? 404 : 403], ['s'.repeat(64), allowSend ? 200 : 403]]) {
-          const response = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ [name]: value }) });
+          const response = await fetch(url, { method: 'PATCH', headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ [name]: value }) });
           assert.equal(response.status, expected);
           assert.equal(read(key), expected === 200 ? value : null);
         }

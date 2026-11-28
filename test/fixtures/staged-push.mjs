@@ -1,18 +1,23 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { subscribe } from '../../src/push.js';
 
 const [principalId, deviceId, endpoint] = process.argv.slice(2);
-const file = path.join(process.env.BATON_DIR, 'push.json');
-const rename = fs.renameSync;
-fs.renameSync = (from, to) => {
-  if (to === file) {
+let armed = false;
+const origExec = DatabaseSync.prototype.exec;
+DatabaseSync.prototype.exec = function (sql) {
+  if (armed && sql === 'COMMIT') {
+    armed = false;
     process.send('staged');
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400);
   }
-  return rename(from, to);
+  return origExec.call(this, sql);
 };
 process.once('message', () => {
-  subscribe({ endpoint }, principalId, deviceId);
-  process.disconnect();
+  // Ensure schema & VAPID keys exist first, then arm for the subscription transaction itself
+  armed = true;
+  try {
+    subscribe({ endpoint }, principalId, deviceId);
+  } finally {
+    process.disconnect();
+  }
 });

@@ -44,9 +44,11 @@ Thumbs.db
 .claude/
 .design/
 
-# Prebuilt frontend bundles (compiled into web/dist and app/dist on build/release)
+# Prebuilt frontend bundles and desktop binary deliverables
 app/dist/
 web/dist/
+dist/
+desktop/.cache/
 
 # VAPID Web Push keys and subscriptions
 push.json

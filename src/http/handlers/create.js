@@ -24,7 +24,9 @@ import { beginExecution, currentInstanceId, executionHandle, finishExecution, is
 import { boundCreationKey, mayClaimCreation, readCreation, reserveCreation, saveCreation, settleCreation } from '../../runtime/creations.js';
 import { enqueue, takeNext, listQueue } from '../../runtime/queue.js';
 import { errorBody } from '../errors.js';
-import { defaultRunner, drainQueue } from './turns.js';
+import { log } from '../../infra/log.js';
+import { getAdapter, agentIds } from '../../adapters/index.js';
+import { continueGoal, defaultRunner, drainQueue } from './turns.js';
 import { defaultPushSend } from './push.js';
 
 export function defaultRegistrar({ cliSessionId, cwd, title }) {
@@ -39,7 +41,7 @@ export function defaultRegistrar({ cliSessionId, cwd, title }) {
 function creationView(receipt) {
   return {
     turnId: receipt.turnId, status: receipt.status, delivery: receipt.delivery, sessionId: receipt.sessionId ?? null,
-    key: receipt.key ?? null, statusUrl: '/api/session-creations/' + receipt.turnId,
+    key: receipt.key ?? null, statusUrl: '/api/v1/creations/' + receipt.turnId,
     ...(receipt.error ? { error: receipt.error } : {}),
     ...(receipt.status === 'unconfirmed' ? { note: '正在核对桌面端的新建结果。请用本回执查询，避免重复提交。' } : {}),
   };
@@ -81,8 +83,8 @@ export async function createSession({
         '在 ~/.baton/config.json 中设 "allowSend": true，然后重启 Baton 守护进程。'),
     };
   }
-  if (agent !== 'claude' && agent !== 'codex' && agent !== 'antigravity') {
-    return { status: 400, body: errorBody('bad_agent', `不支持的 agent：${agent}`, '只能是 claude、codex 或 antigravity。') };
+  if (!getAdapter(agent)) {
+    return { status: 400, body: errorBody('unknown_agent', `不支持的 agent：${agent}`, `只能是 ${agentIds().join('、')}。`) };
   }
   const text = String(message ?? '');
   if (!text.trim()) {
@@ -100,7 +102,7 @@ export async function createSession({
     return {
       status: 400,
       body: errorBody('bad_cwd', `工作目录必须是绝对路径（收到 ${JSON.stringify(cwd)}）。`,
-        '例如 C:\\workspace\\myproj（Windows）或 /home/user/myproj（POSIX）。可用 GET /api/dirs 浏览可选目录。'),
+        '例如 C:\\workspace\\myproj（Windows）或 /home/user/myproj（POSIX）。可用 GET /api/v1/dirs 浏览可选目录。'),
     };
   }
   const dir = scopedPath(cwd, principal);
@@ -121,7 +123,7 @@ export async function createSession({
     return {
       status: 400,
       body: errorBody('cwd_not_found', `目录不存在：${dir}`,
-        '先用 POST /api/dirs 把它建出来，再新建会话。'),
+        '先用 POST /api/v1/dirs 把它建出来，再新建会话。'),
     };
   }
 
@@ -223,6 +225,28 @@ export async function createSession({
   let observedCreation = null;
   /** @type {ReturnType<typeof saveCreation> | null} */
   let receipt = null;
+  // Unified creation persistence for all agents (`creations.all`, §5.4).
+  // Antigravity bridge still performs its strict fail-fast write inside `onStart` before dispatch.
+  if (agent !== 'antigravity') {
+    try {
+      receipt = saveCreation({
+        turnId,
+        agent,
+        ownerId: currentInstanceId(),
+        startedAt,
+        cwd: dir,
+        principalId: who,
+        generation: principal?.generation ?? null,
+        prompt: text,
+        model: picked,
+        effort: pickedEffort,
+        status: 'pending',
+        delivery: 'dispatched',
+      });
+    } catch {
+      receipt = null;
+    }
+  }
   const uncertain = Promise.withResolvers();
   let handle = null;
   let key = null;
@@ -237,9 +261,10 @@ export async function createSession({
   const register = () => {
     if (key || !providerId) return;
     const m = observedCreation ? repo.getSession(observedCreation.key)
-      : repo.listChains().flatMap((c) => c.members).find((x) => x.providerId === providerId);
+      : (repo.findByProviderId?.(providerId)
+        ?? repo.listChains().flatMap((c) => c.members).find((x) => x.providerId === providerId));
     if (!m) return;
-    if (receipt) {
+    if (receipt && agent === 'antigravity') {
       const current = principalOf?.(who) ?? (principalOf ? null : principal);
       if (!observedCreation || (who !== 'owner' && (!current || (current.generation ?? null) !== receipt.generation
           || !scopedPath(dir, current) || !scopedPath(m.cwd, current)))) return;
@@ -264,11 +289,22 @@ export async function createSession({
       }
     }
     turns.start({ key: turnKey, turnId, agent, prompt: text, principalId: who, principalGeneration: principal?.generation ?? null,
-      ...(receipt && handle?.monitor ? { adoptedDesktop: { ownerId: receipt.ownerId, monitor: handle.monitor } } : {}),
+      ...(receipt && agent === 'antigravity' && handle?.monitor ? { adoptedDesktop: { ownerId: receipt.ownerId, monitor: handle.monitor } } : {}),
     }, { now: startedAt });
     key = turnKey;
     if (handle && !finished) registerTurnHandle(key, turnId, handle);
-    if (receipt) receipt = settleCreation(receipt, { status: 'identified', sessionId: providerId, directory: observedCreation.directory, key });
+    if (receipt) {
+      try {
+        receipt = settleCreation(receipt, {
+          status: 'identified',
+          sessionId: providerId,
+          ...(observedCreation ? { directory: observedCreation.directory } : {}),
+          key,
+        });
+      } catch {
+        // non-fatal for non-bridge creation status update
+      }
+    }
     if (agent === 'claude') {
       try {
         const regFile = registrar({ cliSessionId: providerId, cwd: dir, title });
@@ -299,7 +335,7 @@ export async function createSession({
     } catch (error) {
       // File rotation is retried on the next poll. A timer must never bring down other sessions.
       if (!isTransientFileError(error) && landingErrorMessage !== error.message) {
-        console.warn('[baton] 会话登记暂时失败。', error.message);
+        log.warn('creation.register_retry', { turnId, agent, err: error });
       }
       landingErrorMessage = error.message;
     }
@@ -360,17 +396,36 @@ export async function createSession({
       providerId ??= r?.summary?.sessionId ?? null;
       land(); // 最后查一次：可能正好落在两次轮询之间
       const s = err ? { status: 'failed', error: err.message } : (r.summary ?? {});
-      if (!key && receipt && s.status === 'failed' && r?.summary?.delivery === 'not_dispatched') {
-        receipt = settleCreation(receipt, { status: 'failed', delivery: 'not_dispatched', error: s.error });
+      if (r?.detached) {
+        audit({ key: key ?? `${agent}:new`, agent, message: '', turnId, status: 'detached', principal: who });
+        return { r, s };
+      }
+      if (!key && receipt) {
+        if (agent === 'antigravity' && s.status === 'failed' && r?.summary?.delivery === 'not_dispatched') {
+          receipt = settleCreation(receipt, { status: 'failed', delivery: 'not_dispatched', error: s.error });
+        } else if (agent !== 'antigravity') {
+          try {
+            receipt = settleCreation(receipt, { status: 'failed', error: s.error ?? '会话创建未落地。' });
+          } catch { /* ignore */ }
+        }
       }
       const rec = key ? turns.end({ key, turnId, status: s.status, error: s.error, tokens: s.tokens, eventCount: s.eventCount }) : null;
       audit({ key: key ?? `${agent}:new`, agent, message: '', turnId, status: rec?.status ?? s.status ?? 'unknown', principal: who });
       if (!key || isShuttingDown()) return { r, s };
-      // 和 sendMessage 一样收尾：排着的发出去；全都跑完了才推送
+      // 和 sendMessage 一样收尾：排着的发出去；目标未达成则续跑；全都跑完了才推送
       try {
         await drainQueue({ repo, config, key, principalOf, runner, audit, env, turns, queue });
       } catch {
         // 排空失败不能污染本轮的终态记录
+      }
+      try {
+        const again = await continueGoal({
+          repo, config, principal, principalOf, key,
+          deps: { principalOf, runner, audit, env, turns: turnsIn, queue: queueIn, push: pushIn },
+        });
+        if (again) return { r, s };
+      } catch {
+        // 续不上不影响这一轮的记录
       }
       try {
         if (queue.list(key).length === 0 && turns.latest(key)?.status !== 'running') {
@@ -389,10 +444,11 @@ export async function createSession({
     new Promise((resolve) => { setTimeout(() => resolve('waiting'), landWaitMs).unref?.(); }),
   ]);
 
+  const statusUrl = `/api/v1/creations/${turnId}`;
   if (key) {
     return {
       status: 202,
-      body: { sessionId: providerId, key, turnId, agent, cwd: dir, registered, note, running: !finished },
+      body: { sessionId: providerId, key, turnId, statusUrl, agent, cwd: dir, registered, note, running: !finished },
       settled,
     };
   }
@@ -413,7 +469,7 @@ export async function createSession({
   return {
     status: 202,
     body: {
-      sessionId: providerId ?? sessionId, key: null, turnId, agent, cwd: dir, registered: false,
+      sessionId: providerId ?? sessionId, key: null, turnId, statusUrl, agent, cwd: dir, registered: false,
       note: '会话还在创建，过一会儿会出现在列表里。', running: true,
     },
     settled,

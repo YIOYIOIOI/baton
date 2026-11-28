@@ -28,6 +28,9 @@ import {
   win32QuoteArg,
 } from '../src/agent/terminal.js';
 import { tmpDir, writeJsonl } from './helpers.js';
+import { setModel, setEffort } from '../src/runtime/prefs.js';
+import { exportAuditEvents } from '../src/audit.js';
+import { getStoreRepos } from '../src/infra/store/repos.js';
 
 const TOKEN = 'd'.repeat(64);
 const CLAUDE_ID = 'aaaaaaaa-0000-0000-0000-000000000011';
@@ -145,8 +148,9 @@ test('detectAntigravityProduct、supportsLocalTerminal 与 buildInteractiveAgent
   assert.equal(supportsLocalTerminal(claude, 'linux'), true);
   assert.equal(supportsLocalTerminal(codex, 'linux'), true);
   assert.equal(supportsLocalTerminal(agCli, 'linux'), true);
-  assert.equal(supportsLocalTerminal(agDesk, 'linux'), false);
-  assert.equal(supportsLocalTerminal(agIde, 'linux'), false);
+  assert.equal(supportsLocalTerminal(agDesk, 'linux'), true);
+  assert.equal(supportsLocalTerminal(agIde, 'linux'), true);
+  assert.equal(supportsLocalTerminal({ ...agDesk, cwd: null }, 'linux'), false);
   assert.equal(supportsLocalTerminal({ ...claude, cwd: null }, 'linux'), false);
   assert.equal(supportsLocalTerminal({ ...claude, cwd: '.' }, 'linux'), false);
   assert.equal(supportsLocalTerminal({ ...claude, cwd: 'subdir' }, 'linux'), false);
@@ -164,6 +168,20 @@ test('detectAntigravityProduct、supportsLocalTerminal 与 buildInteractiveAgent
   assert.deepEqual(buildInteractiveAgentCommand(claude), { cli: 'claude', args: ['--resume', CLAUDE_ID], sessionId: CLAUDE_ID, model: null, effort: null });
   assert.deepEqual(buildInteractiveAgentCommand(codex), { cli: 'codex', args: ['resume', CODEX_ID], sessionId: CODEX_ID, model: null, effort: null });
   assert.deepEqual(buildInteractiveAgentCommand(agCli), { cli: 'agy', args: ['--conversation', AG_CLI_ID], sessionId: AG_CLI_ID, model: null, effort: null });
+  assert.deepEqual(buildInteractiveAgentCommand(agDesk), {
+    cli: 'agy',
+    args: ['--app_data_dir=antigravity', '--conversation', AG_DESKTOP_ID],
+    sessionId: AG_DESKTOP_ID,
+    model: null,
+    effort: null,
+  });
+  assert.deepEqual(buildInteractiveAgentCommand(agIde), {
+    cli: 'agy',
+    args: ['--app_data_dir=antigravity-ide', '--conversation', AG_DESKTOP_ID],
+    sessionId: AG_DESKTOP_ID,
+    model: null,
+    effort: null,
+  });
 
   // 透传 Baton 的权限档位、模型与思考强度（Codex 选项位于 <SESSION_ID> 之前）
   assert.deepEqual(
@@ -238,13 +256,23 @@ test('detectAntigravityProduct、supportsLocalTerminal 与 buildInteractiveAgent
     },
   );
 
+  assert.deepEqual(
+    buildInteractiveAgentCommand(agDesk, { permissionMode: 'bypass', model: 'gemini-2.5-pro', effort: 'high' }),
+    {
+      cli: 'agy',
+      args: ['--app_data_dir=antigravity', '--conversation', AG_DESKTOP_ID, '--model', 'gemini-2.5-pro', '--dangerously-skip-permissions', '--effort', 'high'],
+      sessionId: AG_DESKTOP_ID,
+      model: 'gemini-2.5-pro',
+      effort: 'high',
+    },
+  );
   assert.throws(() => buildInteractiveAgentCommand(claude, { model: 'bad model; rm -rf' }), (err) => (
     err instanceof TerminalLaunchError && err.code === 'invalid_model'
   ));
   assert.throws(() => buildInteractiveAgentCommand(claude, { model: '--help' }), (err) => (
     err instanceof TerminalLaunchError && err.code === 'invalid_model'
   ));
-  assert.throws(() => buildInteractiveAgentCommand(agDesk), (err) => (
+  assert.throws(() => buildInteractiveAgentCommand({ agent: 'unknown', providerId: CLAUDE_ID, cwd: '/repo' }), (err) => (
     err instanceof TerminalLaunchError && err.code === 'unsupported_terminal_session'
   ));
   assert.throws(() => buildInteractiveAgentCommand({ ...claude, providerId: 'bad;rm -rf /' }), (err) => (
@@ -540,10 +568,9 @@ test('launchLocalTerminal 自动读取 Baton 落盘的权限、模型与思考�
   assert.equal(res1.effort, 'max');
   assert.equal(firstRun[0].argString, `--resume ${CLAUDE_ID} --dangerously-skip-permissions --effort max`);
 
-  // 2. 会话单独选了模型与强度时，优先使用会话自己的 prefs.json
-  fs.writeFileSync(path.join(batonDir, 'prefs.json'), JSON.stringify({
-    [key]: { model: 'claude-sonnet-4-6', effort: 'high', updatedAt: Date.now() },
-  }));
+  // 2. 会话单独选了模型与强度时，优先使用会话自己的偏好记录
+  setModel(key, 'claude-sonnet-4-6', { dir: batonDir });
+  setEffort(key, 'high', { dir: batonDir });
   const secondRun = [];
   const res2 = await launchLocalTerminal({
     member,
@@ -564,9 +591,8 @@ test('launchLocalTerminal 自动读取 Baton 落盘的权限、模型与思考�
   );
 
   // 3. 只选了模型、未选强度时，不得把配给默认模型的 defaultEffort 强加到新模型上
-  fs.writeFileSync(path.join(batonDir, 'prefs.json'), JSON.stringify({
-    [key]: { model: 'claude-sonnet-4-6', updatedAt: Date.now() },
-  }));
+  setModel(key, 'claude-sonnet-4-6', { dir: batonDir });
+  setEffort(key, null, { dir: batonDir });
   const thirdRun = [];
   const res3 = await launchLocalTerminal({
     member,
@@ -582,14 +608,13 @@ test('launchLocalTerminal 自动读取 Baton 落盘的权限、模型与思考�
   assert.equal(res3.effort, null);
   assert.equal(thirdRun[0].argString, `--resume ${CLAUDE_ID} --model claude-sonnet-4-6 --dangerously-skip-permissions`);
 
-  // 4. prefs.json 里 effort 被破坏且 model 未选时，回退到 defaultEffort；model="" 归一化为 null；旧标量 permissionMode 生效
+  // 4. session_prefs 里 effort 被破坏且 model 未选时，回退到 defaultEffort；model="" 归一化为 null；旧标量 permissionMode 生效
   fs.writeFileSync(path.join(batonDir, 'config.json'), JSON.stringify({
     permissionMode: 'bypass',
     defaultEffort: { claude: 'max' },
   }));
-  fs.writeFileSync(path.join(batonDir, 'prefs.json'), JSON.stringify({
-    [key]: { effort: 'bogus; rm -rf', updatedAt: Date.now() },
-  }));
+  getStoreRepos(batonDir).db.prepare('INSERT OR REPLACE INTO session_prefs (session_key, model, effort, updated_at) VALUES (?, NULL, ?, ?)')
+    .run(key, 'bogus; rm -rf', Date.now());
   const fourthRun = [];
   const res4 = await launchLocalTerminal({
     member,
@@ -625,9 +650,8 @@ test('launchLocalTerminal 自动读取 Baton 落盘的权限、模型与思考�
   assert.equal(res5.permissionMode, 'default');
   assert.equal(fifthRun[0].argString, `--resume ${CLAUDE_ID}`);
 
-  fs.writeFileSync(path.join(batonDir, 'prefs.json'), JSON.stringify({
-    [key]: { model: 'bad model; oops', updatedAt: Date.now() },
-  }));
+  getStoreRepos(batonDir).db.prepare('INSERT OR REPLACE INTO session_prefs (session_key, model, effort, updated_at) VALUES (?, ?, NULL, ?)')
+    .run(key, 'bad model; oops', Date.now());
   await assert.rejects(() => launchLocalTerminal({
     member,
     batonDir,
@@ -780,7 +804,7 @@ test('launchLocalTerminal 正确处理 Windows stdin、Linux 独立拉起、信�
   }), (err) => err instanceof TerminalLaunchError && err.message.includes('Not authorized'));
 });
 
-test('HTTP 集成：/api/health、/api/sessions 与 POST /api/sessions/:key/terminal 完整权限与错误处理', async () => {
+test('HTTP 集成：/api/v1/health、/api/v1/sessions 与 POST /api/v1/sessions/:key/terminal 完整权限与错误处理', async () => {
   const claudeRoot = tmpDir();
   const codexRoot = tmpDir();
   const geminiRoot = tmpDir();
@@ -810,15 +834,20 @@ test('HTTP 集成：/api/health、/api/sessions 与 POST /api/sessions/:key/term
       payload: { type: 'user_message', message: 'Codex 测试' },
     },
   ]);
-  // 为 Antigravity 桌面端与 CLI 都写入真实摘要库（确保 cwd 非空，真正测到产品区分）
+  // 为 Antigravity 桌面端（含无工作目录会话）与 CLI 都写入真实摘要库
+  const agNoCwdId = 'eeeeeeee-0000-0000-0000-000000000055';
   createSummaryDb(path.join(geminiRoot, 'antigravity', 'conversation_summaries.db'), [
     { id: AG_DESKTOP_ID, title: 'Desktop AG', uris: [realCwdUri] },
+    { id: agNoCwdId, title: 'No Cwd AG', uris: [] },
   ]);
   createSummaryDb(path.join(geminiRoot, 'antigravity-cli', 'conversation_summaries.db'), [
     { id: AG_CLI_ID, title: 'CLI AG', uris: [realCwdUri] },
   ]);
   writeJsonl(geminiRoot, path.join('antigravity', 'brain', AG_DESKTOP_ID, '.system_generated', 'logs', 'transcript.jsonl'), [
     { step_index: 0, type: 'USER_INPUT', created_at: '2026-11-20T00:00:00Z', content: 'Desktop AG' },
+  ]);
+  writeJsonl(geminiRoot, path.join('antigravity', 'brain', agNoCwdId, '.system_generated', 'logs', 'transcript.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', created_at: '2026-11-20T00:00:00Z', content: 'No Cwd AG' },
   ]);
   writeJsonl(geminiRoot, path.join('antigravity-cli', 'brain', AG_CLI_ID, '.system_generated', 'logs', 'transcript.jsonl'), [
     { step_index: 0, type: 'USER_INPUT', created_at: '2026-11-20T00:00:00Z', content: 'CLI AG' },
@@ -841,12 +870,13 @@ test('HTTP 集成：/api/health、/api/sessions 与 POST /api/sessions/:key/term
     config: { host: '127.0.0.1', port: 0, allowSend: false },
     terminalLauncher: async ({ member }) => {
       const cmd = buildInteractiveAgentCommand(member, { permissionMode: 'bypass', model: 'test-model', effort: 'high' });
-      launched.push({ agent: member.agent, cli: cmd.cli, args: cmd.args, cwd: member.cwd });
+      const cwd = resolveSessionCwd(member.cwd);
+      launched.push({ agent: member.agent, cli: cmd.cli, args: cmd.args, cwd });
       return {
         ok: true,
         terminal: 'mock-term',
         agent: member.agent,
-        cwd: member.cwd,
+        cwd,
         sessionId: member.providerId,
         permissionMode: 'bypass',
         model: cmd.model,
@@ -861,40 +891,42 @@ test('HTTP 集成：/api/health、/api/sessions 与 POST /api/sessions/:key/term
   const guestHeaders = { Authorization: `Bearer ${guestPair.bearer}`, 'content-type': 'application/json' };
 
   try {
-    // 1. /api/health 本地 owner -> isLocal: true, canOpenTerminal: true
-    const ownerHealth = await (await fetch(`${base}/api/health`, { headers: ownerHeaders })).json();
+    // 1. /api/v1/health 本地 owner -> isLocal: true, canOpenTerminal: true
+    const ownerHealth = await (await fetch(`${base}/api/v1/health`, { headers: ownerHeaders })).json();
     assert.equal(ownerHealth.isLocal, true);
     assert.equal(ownerHealth.canOpenTerminal, true);
 
-    // 2. /api/health 经代理头 -> isLocal: false, canOpenTerminal: false
-    const proxiedHealth = await (await fetch(`${base}/api/health`, {
+    // 2. /api/v1/health 经代理头 -> isLocal: false, canOpenTerminal: false
+    const proxiedHealth = await (await fetch(`${base}/api/v1/health`, {
       headers: { ...ownerHeaders, 'x-forwarded-for': '203.0.113.5' },
     })).json();
     assert.equal(proxiedHealth.isLocal, false);
     assert.equal(proxiedHealth.canOpenTerminal, false);
 
-    // 3. /api/health 访客 -> isLocal: true, canOpenTerminal: false
-    const guestHealth = await (await fetch(`${base}/api/health`, { headers: guestHeaders })).json();
+    // 3. /api/v1/health 访客 -> isLocal: true, canOpenTerminal: false
+    const guestHealth = await (await fetch(`${base}/api/v1/health`, { headers: guestHeaders })).json();
     assert.equal(guestHealth.isLocal, true);
     assert.equal(guestHealth.canOpenTerminal, false);
 
-    // 4. /api/sessions 中各会话的 cwd 与 supportsTerminal 标记正确（含 Antigravity CLI vs Desktop 区分）
-    const list = await (await fetch(`${base}/api/sessions`, { headers: ownerHeaders })).json();
+    // 4. /api/v1/sessions 中各会话的 cwd 与 supportsTerminal 标记正确（Antigravity Desktop/CLI 均支持，无 cwd 的纯聊不支持）
+    const list = await (await fetch(`${base}/api/v1/sessions`, { headers: ownerHeaders })).json();
     const all = list.chains.flatMap((c) => c.members);
     const claudeMember = all.find((m) => m.providerId === CLAUDE_ID);
     const codexMember = all.find((m) => m.providerId === CODEX_ID);
     const agCliMember = all.find((m) => m.providerId === AG_CLI_ID);
     const agDeskMember = all.find((m) => m.providerId === AG_DESKTOP_ID);
+    const agNoCwdMember = all.find((m) => m.providerId === agNoCwdId);
     const guestMember = all.find((m) => m.providerId === 'aaaaaaaa-0000-0000-0000-000000000099');
     assert.equal(claudeMember?.supportsTerminal, true);
     assert.equal(codexMember?.supportsTerminal, true);
     assert.ok(agCliMember?.cwd, 'Antigravity CLI fixture 必须有真实 cwd');
     assert.ok(agDeskMember?.cwd, 'Antigravity Desktop fixture 必须有真实 cwd');
     assert.equal(agCliMember?.supportsTerminal, true);
-    assert.equal(agDeskMember?.supportsTerminal, false);
+    assert.equal(agDeskMember?.supportsTerminal, true);
+    assert.equal(agNoCwdMember?.supportsTerminal, false);
 
-    // 5. 本地 owner 即使 allowSend=false（只读模式）也可打开 Claude / Codex / Antigravity CLI 本地终端
-    const okClaude = await fetch(`${base}/api/sessions/${encodeURIComponent(claudeMember.key)}/terminal`, {
+    // 5. 本地 owner 即使 allowSend=false（只读模式）也可打开 Claude / Codex / Antigravity CLI & Desktop 本地终端
+    const okClaude = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(claudeMember.key)}/terminal`, {
       method: 'POST', headers: ownerHeaders, body: '{}',
     });
     assert.equal(okClaude.status, 200);
@@ -902,25 +934,33 @@ test('HTTP 集成：/api/health、/api/sessions 与 POST /api/sessions/:key/term
       ok: true, terminal: 'mock-term', agent: 'claude', cwd: realCwd, sessionId: CLAUDE_ID,
       permissionMode: 'bypass', model: 'test-model', effort: 'high',
     });
-    const auditLog = fs.readFileSync(path.join(process.env.BATON_DIR, 'audit.log'), 'utf8');
+    const auditLog = JSON.stringify(exportAuditEvents());
     assert.ok(auditLog.includes('"type":"open_terminal"'));
     assert.ok(auditLog.includes('"permissionMode":"bypass"'));
     assert.ok(auditLog.includes('"model":"test-model"'));
     assert.ok(auditLog.includes('"effort":"high"'));
 
-    const okCodex = await fetch(`${base}/api/sessions/${encodeURIComponent(codexMember.key)}/terminal`, {
+    const okCodex = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(codexMember.key)}/terminal`, {
       method: 'POST', headers: ownerHeaders, body: '{}',
     });
     assert.equal(okCodex.status, 200);
 
-    const okAgCli = await fetch(`${base}/api/sessions/${encodeURIComponent(agCliMember.key)}/terminal`, {
+    const okAgCli = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(agCliMember.key)}/terminal`, {
       method: 'POST', headers: ownerHeaders, body: '{}',
     });
     assert.equal(okAgCli.status, 200);
-    assert.deepEqual(launched.map((x) => x.cli), ['claude', 'codex', 'agy']);
+
+    const okAgDesk = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(agDeskMember.key)}/terminal`, {
+      method: 'POST', headers: ownerHeaders, body: '{}',
+    });
+    assert.equal(okAgDesk.status, 200);
+    assert.deepEqual(launched.map((x) => x.cli), ['claude', 'codex', 'agy', 'agy']);
+    assert.equal(launched[2].args[0], '--conversation');
+    assert.equal(launched[3].args[0], '--app_data_dir=antigravity');
+    assert.equal(launched[3].args[1], '--conversation');
 
     // 6. 代理/隧道访问被 403 local_only 拦截
-    const blockedProxy = await fetch(`${base}/api/sessions/${encodeURIComponent(claudeMember.key)}/terminal`, {
+    const blockedProxy = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(claudeMember.key)}/terminal`, {
       method: 'POST',
       headers: { ...ownerHeaders, 'cf-connecting-ip': '198.51.100.7' },
       body: '{}',
@@ -929,21 +969,21 @@ test('HTTP 集成：/api/health、/api/sessions 与 POST /api/sessions/:key/term
     assert.equal((await blockedProxy.json()).error.code, 'local_only');
 
     // 7. 访客被 403 owner_only 拦截
-    const blockedGuest = await fetch(`${base}/api/sessions/${encodeURIComponent(guestMember.key)}/terminal`, {
+    const blockedGuest = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(guestMember.key)}/terminal`, {
       method: 'POST', headers: guestHeaders, body: '{}',
     });
     assert.equal(blockedGuest.status, 403);
     assert.equal((await blockedGuest.json()).error.code, 'owner_only');
 
-    // 8. Antigravity 桌面会话（有 cwd 但非 CLI）返回 400 unsupported_terminal_session
-    const blockedAg = await fetch(`${base}/api/sessions/${encodeURIComponent(agDeskMember.key)}/terminal`, {
+    // 8. 无工作目录的 Antigravity 纯聊会话返回 400 missing_cwd
+    const blockedNoCwd = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(agNoCwdMember.key)}/terminal`, {
       method: 'POST', headers: ownerHeaders, body: '{}',
     });
-    assert.equal(blockedAg.status, 400);
-    assert.equal((await blockedAg.json()).error.code, 'unsupported_terminal_session');
+    assert.equal(blockedNoCwd.status, 400);
+    assert.equal((await blockedNoCwd.json()).error.code, 'missing_cwd');
 
     // 9. 不存在的会话返回 404 unknown_session
-    const notFound = await fetch(`${base}/api/sessions/${encodeURIComponent('claude:missing')}/terminal`, {
+    const notFound = await fetch(`${base}/api/v1/sessions/${encodeURIComponent('claude:missing')}/terminal`, {
       method: 'POST', headers: ownerHeaders, body: '{}',
     });
     assert.equal(notFound.status, 404);
@@ -952,7 +992,7 @@ test('HTTP 集成：/api/health、/api/sessions 与 POST /api/sessions/:key/term
     // 10. 跨站 cookie POST 被 403 cross_origin 拦截
     const ownerPair = auth.verifyPair(auth.newPairingCode('owner'), { secure: false });
     const cookie = ownerPair.setCookie.split(';')[0];
-    const csrf = await fetch(`${base}/api/sessions/${encodeURIComponent(claudeMember.key)}/terminal`, {
+    const csrf = await fetch(`${base}/api/v1/sessions/${encodeURIComponent(claudeMember.key)}/terminal`, {
       method: 'POST',
       headers: { cookie, origin: 'https://evil.example', 'content-type': 'application/json' },
       body: '{}',

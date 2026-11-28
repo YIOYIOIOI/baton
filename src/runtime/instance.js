@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { log } from '../infra/log.js';
 
 let instanceId = null;
 let closing = false;
@@ -49,7 +50,7 @@ function requestShutdown(entry) {
   }
   if (typeof entry.handle.kill !== 'function') return;
   entry.requested = true;
-  try { entry.onStop?.(); } catch (error) { console.error(`停止请求未能登记：${error.message}`); }
+  try { entry.onStop?.(); } catch (error) { log.error('shutdown.stop_record_failed', { err: error }); }
   try { entry.handle.kill(); } catch { entry.requested = false; }
 }
 
@@ -65,8 +66,15 @@ export function finishExecution(turnId) {
   executions.delete(turnId);
 }
 
-export async function shutdownExecutions() {
+export async function shutdownExecutions({ policy = 'kill' } = {}) {
   closing = true;
+  if (policy === 'detach') {
+    for (const entry of executions.values()) {
+      try { entry.handle?.detach?.(); } catch { /* ignore */ }
+      entry.stopped.resolve();
+    }
+    return;
+  }
   const entries = [...executions.values()];
   for (const entry of entries) requestShutdown(entry);
   if (!entries.length) return;

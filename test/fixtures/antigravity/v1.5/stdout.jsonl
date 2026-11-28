@@ -1,0 +1,3 @@
+{"event":"init","conversation_id":"33333333-3333-4333-8333-333333333333"}
+{"event":"step_update","step_update":{"conversation_id":"33333333-3333-4333-8333-333333333333","step_type":"planner_response","state":"DONE","usage":{"input_tokens":150,"output_tokens":25}}}
+{"event":"result","result":{"conversation_id":"33333333-3333-4333-8333-333333333333","status":"OK","usage":{"input_tokens":150,"output_tokens":25}}}

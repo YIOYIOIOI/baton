@@ -14,24 +14,24 @@ async function startRelay(t, host) {
     const url = new URL(req.url, host.base);
     if (url.origin !== host.base) { res.writeHead(400).end(); return; }
     if (url.pathname === '/__test_blank') { res.writeHead(200, { 'content-type': 'text/html' }).end('<title>Test observer</title>'); return; }
-    if (url.pathname === '/api/unpair' && observed.offlineUnpair) { req.socket.destroy(); return; }
-    if (url.pathname === '/api/health') observed.healthChecks = (observed.healthChecks ?? 0) + 1;
-    if (url.pathname === '/api/health' && observed.hideOldIdentity) {
+    if (url.pathname === '/api/v1/unpair' && observed.offlineUnpair) { req.socket.destroy(); return; }
+    if (url.pathname === '/api/v1/health') observed.healthChecks = (observed.healthChecks ?? 0) + 1;
+    if (url.pathname === '/api/v1/health' && observed.hideOldIdentity) {
       res.writeHead(401, { 'content-type': 'application/json', 'x-baton': '1' }).end('{}'); return;
     }
-    if (url.pathname === '/api/pair') observed.pairPosts = (observed.pairPosts ?? 0) + 1;
-    if (url.pathname === '/api/push/latest') {
+    if (url.pathname === '/api/v1/pair') observed.pairPosts = (observed.pairPosts ?? 0) + 1;
+    if (url.pathname === '/api/v1/push/latest') {
       observed.latest++;
       res.writeHead(200, { 'content-type': 'application/json', 'x-baton': '1' });
       res.end(JSON.stringify({ title: 'Private fixture notification', status: 'ok', key: host.key }));
       return;
     }
-    if (url.pathname === '/api/push/key' || url.pathname === '/api/push/subscribe') observed.renewals++;
-    const send = url.pathname.endsWith('/send');
+    if (url.pathname === '/api/v1/push/key' || url.pathname === '/api/v1/push/subscribe') observed.renewals++;
+    const send = url.pathname.endsWith('/messages');
     const chunks = [];
     const upstream = http.request(url, { method: req.method, headers: req.headers }, (reply) => {
-      if (url.pathname === '/api/pair' && reply.statusCode === 400) observed.hideOldIdentity = false;
-      if (url.pathname === '/api/pair' && observed.stripCookie && !observed.pausePair && reply.statusCode === 200) {
+      if (url.pathname === '/api/v1/pair' && reply.statusCode === 400) observed.hideOldIdentity = false;
+      if (url.pathname === '/api/v1/pair' && observed.stripCookie && !observed.pausePair && reply.statusCode === 200) {
         const headers = { ...reply.headers };
         delete headers['set-cookie'];
         res.writeHead(200, headers);
@@ -41,7 +41,7 @@ async function startRelay(t, host) {
         reply.pipe(res);
         return;
       }
-      if (url.pathname === '/api/pair' && observed.pausePair && reply.statusCode === 200) {
+      if (url.pathname === '/api/v1/pair' && observed.pausePair && reply.statusCode === 200) {
         reply.resume();
         const headers = { ...reply.headers, 'content-length': 128 };
         if (observed.stripCookie) delete headers['set-cookie'];
@@ -189,7 +189,7 @@ test('desktop retries a lost acceptance once and abandons the previous identity 
     assert.deepEqual(observed.sends[1], observed.sends[0]);
     assert.ok(observed.sends[0].message.startsWith(message) && observed.sends[0].message.includes('receipt-fixture.txt'));
     await eventually(() => browser.evaluate("!Object.keys(localStorage).some(k=>k.includes('.send.'))"), 10000, 'clear acknowledged request');
-    await eventually(async () => (await (await host.request('/api/sessions/' + encodeURIComponent(host.key) + '/state')).json()).latestTurn?.status === 'ok', 12000, 'completed fixture turn');
+    await eventually(async () => (await (await host.request('/api/v1/sessions/' + encodeURIComponent(host.key) + '/state')).json()).latestTurn?.status === 'ok', 12000, 'completed fixture turn');
     const records = fs.readFileSync(host.transcript, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(records.filter((row) => row.message?.content === observed.sends[0].message).length, 1);
     const expired = { ...savedReceipt.value, startedAt: Date.now() - 25 * 3600000 };
@@ -222,7 +222,7 @@ test('desktop retries a lost acceptance once and abandons the previous identity 
     await changed;
     await eventually(() => previous.closed && browser.evaluate('performance.timeOrigin !== ' + epoch), 12000, 'previous stream abandoned and page reloaded');
     await eventually(() => browser.evaluate('document.body.innerText.includes(' + JSON.stringify(host.greeting) + ')'), 12000, 'reauthorized history');
-    assert.equal(await browser.evaluate("fetch('/api/health').then(r => r.json()).then(h => h.principal.id)"), 'reader');
+    assert.equal(await browser.evaluate("fetch('/api/v1/health').then(r => r.json()).then(h => h.principal.id)"), 'reader');
     assert.equal(await browser.evaluate("document.querySelector('textarea')?.value"), '');
   });
 });
@@ -235,7 +235,7 @@ test('a complete pairing response without its new cookie keeps the old owner scr
     await pair(host, base, browser, 'owner', false);
     await browser.navigate(base + '/session/' + encodeURIComponent(host.key));
     await eventually(() => browser.evaluate('document.body.innerText.includes(' + JSON.stringify(host.greeting) + ')'));
-    const readIdentity = () => browser.evaluate("fetch('/api/health').then(r => r.json()).then(h=>({id:h.principal.id, device:h.deviceId}))");
+    const readIdentity = () => browser.evaluate("fetch('/api/v1/health').then(r => r.json()).then(h=>({id:h.principal.id, device:h.deviceId}))");
     const before = await readIdentity();
     assert.equal(before.id, 'owner');
     const other = await secondTab(browser);
@@ -273,7 +273,7 @@ test('browsers without Web Locks permit only one simultaneous pairing request ac
       assert.equal(observed.pairPosts, count);
     } finally { observed.cutPair(); }
     await completion;
-    assert.equal(await first.evaluate("fetch('/api/health').then(r=>r.json()).then(h=>h.principal.id)"), 'reader');
+    assert.equal(await first.evaluate("fetch('/api/v1/health').then(r=>r.json()).then(h=>h.principal.id)"), 'reader');
   });
 });
 
@@ -285,7 +285,7 @@ test('closing the pairing tab without Web Locks lets a new page verify the cooki
       const browser = await openBrowser(sub, host.root, false);
       const holder = await secondTab(browser, true);
       await pair(host, base, holder, 'owner', false);
-      const identity = "fetch('/api/health').then(r => r.json()).then(h => ({id: h.principal.id, device: h.deviceId}))";
+      const identity = "fetch('/api/v1/health').then(r => r.json()).then(h => ({id: h.principal.id, device: h.deviceId}))";
       const before = await holder.evaluate(identity);
       assert.equal(before.id, 'owner');
       observed.pausePair = true;
@@ -322,7 +322,7 @@ test('closing the pairing tab without Web Locks lets a new page verify the cooki
           const original = window.fetch;
           window.fetch = async (...args) => {
             const response = await original(...args);
-            if (new URL(response.url).pathname === '/api/health' && !window.releaseRecovery) {
+            if (new URL(response.url).pathname === '/api/v1/health' && !window.releaseRecovery) {
               await new Promise(resolve => { window.releaseRecovery = resolve; });
             }
             return response;
@@ -378,7 +378,7 @@ test('a live legacy IndexedDB pairing excludes new tabs until its page closes', 
     assert.equal(observed.pairPosts ?? 0, 0);
     await legacy.close();
     await pair(host, base, second, 'reader', false);
-    assert.equal(await second.evaluate("fetch('/api/health').then(r => r.json()).then(h => h.principal.id)"), 'reader');
+    assert.equal(await second.evaluate("fetch('/api/v1/health').then(r => r.json()).then(h => h.principal.id)"), 'reader');
     assert.equal(observed.pairPosts, 1);
   });
 });
@@ -390,14 +390,14 @@ test('an explicitly rejected pairing code cannot unlock a former device when its
     const browser = await openBrowser(sub, host.root, false);
     await pair(host, base, browser, 'owner', false);
     const code = await host.codeFor('reader');
-    assert.equal((await host.request('/api/pair', { bearer: null, body: { code } })).status, 200);
+    assert.equal((await host.request('/api/v1/pair', { bearer: null, body: { code } })).status, 200);
     const tab = await secondTab(browser);
     await tab.navigate(base + '/pair?c=' + encodeURIComponent(code));
     await eventually(() => tab.evaluate("!!document.querySelector('.door-pair button[type=submit]:enabled')"), 12000, 'consumed code ready to submit');
     observed.hideOldIdentity = true;
     await tab.evaluate("document.querySelector('.door-pair button[type=submit]').click()");
     await eventually(() => tab.evaluate("localStorage.getItem('baton.pairing.lock') === 'locked'"), 10000, 'pair rejection locked');
-    assert.equal(await tab.evaluate("fetch('/api/health').then(r => r.json()).then(r => r.principal.id)"), 'owner');
+    assert.equal(await tab.evaluate("fetch('/api/v1/health').then(r => r.json()).then(r => r.principal.id)"), 'owner');
     await tab.evaluate("window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online'))");
     assert.equal(await tab.evaluate("localStorage.getItem('baton.pairing.before')"), null);
     assert.equal(await tab.evaluate("localStorage.getItem('baton.pairing.lock')"), 'locked');
@@ -471,6 +471,6 @@ test('a closed, locally locked PWA receives only generic notices while its forme
     assert.equal(result.result.value, true);
     assert.equal(observed.renewals, renewals);
     await browser.navigate(base + '/__test_blank');
-    assert.equal(await browser.evaluate("fetch('/api/health').then(r => r.json()).then(h => h.principal.id)"), 'reader');
+    assert.equal(await browser.evaluate("fetch('/api/v1/health').then(r => r.json()).then(h => h.principal.id)"), 'reader');
   });
 });

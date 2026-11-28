@@ -41,13 +41,15 @@ test('buildSystemdUnit quotes paths safely and enables restart', () => {
   assert.match(unit, /WantedBy=default\.target/);
 });
 
-test('buildWindowsStartupScript targets start-daemon.ps1 safely', () => {
+test('buildWindowsStartupScript targets start-daemon.ps1 safely via windowless launcher', () => {
   const cmd = buildWindowsStartupScript({
     scriptPath: 'C:\\tools\\baton\\scripts\\start-daemon.ps1',
+    launcherPath: 'C:\\tools\\baton\\scripts\\launch-hidden.vbs',
     port: 3002,
     readOnly: true,
   });
-  assert.match(cmd, /pwsh\.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden/);
+  assert.match(cmd, /wscript\.exe \/\/B \/\/NoLogo/);
+  assert.match(cmd, /launch-hidden\.vbs/);
   assert.match(cmd, /start-daemon\.ps1/);
   assert.match(cmd, /-Port 3002/);
   assert.match(cmd, /-ReadOnly/);

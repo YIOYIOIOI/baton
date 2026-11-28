@@ -71,6 +71,17 @@ npm run setup
 npm start
 ```
 
+### 方式三：Windows 轻量级原生桌面端（绿色单文件 `.exe` 与安装包 `.exe`）
+
+在 Windows 10/11（已装 Node.js `>= 24`）下，可构建基于系统 WebView2 的轻量原生桌面客户端（托盘静默常驻仅占约 15 MB 内存、本机自动完成 Owner 登录、内置扫码配对弹窗与主机控制台）：
+
+```powershell
+npm run desktop:build
+# 产物位于 dist/desktop/Baton-Portable.exe（绿色免安装单文件）与 dist/desktop/Baton-Setup.exe（安装向导）
+```
+
+详见 [`desktop/README.md`](../desktop/README.md)。
+
 ### 环境体检、临时隧道与配对
 
 ```bash

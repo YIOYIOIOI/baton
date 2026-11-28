@@ -21,6 +21,14 @@ function browserBinary() {
 // process and Chrome chooses the port; this test never attaches to an existing browser.
 export async function openBrowser(t, root, mobile) {
   const profile = fs.mkdtempSync(path.join(root, 'browser-'));
+  // Chrome 136+ refuses --remote-debugging-port if it cannot verify --user-data-dir against
+  // the real OS profile path (test/setup.js redirects USERPROFILE/HOME into os.tmpdir()).
+  // All browser state remains strictly isolated inside `--user-data-dir=${profile}`.
+  const browserEnv = {
+    ...process.env,
+    ...(process.env.BATON_TEST_REAL_HOME ? { USERPROFILE: process.env.BATON_TEST_REAL_HOME, HOME: process.env.BATON_TEST_REAL_HOME } : {}),
+    ...(process.env.BATON_TEST_REAL_LOCALAPPDATA ? { LOCALAPPDATA: process.env.BATON_TEST_REAL_LOCALAPPDATA } : {}),
+  };
   const child = spawn(browserBinary(), [
     '--headless=new', '--disable-gpu', '--disable-extensions', '--disable-background-networking',
     '--disable-component-update', '--disable-sync', '--disable-breakpad', '--no-default-browser-check', '--no-first-run',
@@ -29,7 +37,7 @@ export async function openBrowser(t, root, mobile) {
     ...(mobile ? ['--user-agent=Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36'] : []),
     ...(process.platform === 'linux' && process.getuid?.() === 0 ? ['--no-sandbox'] : []),
     'about:blank',
-  ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+  ], { env: browserEnv, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
   const closed = new Promise((resolve) => child.once('close', resolve));
   let announcedPort = null;
   let diagnostics = '';

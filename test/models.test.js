@@ -322,7 +322,6 @@ test('prefs：写了能读回来，清了就没了', () => {
   setModel('k1', null, { dir });
   assert.equal(getModel('k1', { dir }), null);
   assert.deepEqual(allModels({ dir }), { k2: 'gpt-6-astra' });
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('prefs：会话没了就把它的偏好清掉', () => {
@@ -338,7 +337,6 @@ test('prefs：会话没了就把它的偏好清掉', () => {
 
   // 再跑一次没得清，也不该报错或重写文件
   assert.deepEqual(reconcilePrefs({ repo, dir }), []);
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 test('prefs：文件坏了当空处理，不抛', () => {
@@ -347,7 +345,6 @@ test('prefs：文件坏了当空处理，不抛', () => {
   assert.equal(getModel('k', { dir }), null);
   setModel('k', 'claude-opus-5', { dir }); // 还能写回去
   assert.equal(getModel('k', { dir }), 'claude-opus-5');
-  fs.rmSync(dir, { recursive: true, force: true });
 });
 
 // ── 目录解析与显示名 ────────────────────────────

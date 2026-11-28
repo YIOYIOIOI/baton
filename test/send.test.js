@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { sendMessage } from '../src/http/handlers/turns.js';
-import { appendAudit } from '../src/audit.js';
+import { appendAudit, exportAuditEvents } from '../src/audit.js';
 import { missingCredentials, claudeLoggedIn } from '../src/agent/preflight.js';
 import { tmpDir } from './helpers.js';
 
@@ -56,7 +56,7 @@ test('消息原样交给 runner，不做任何 shell 转义', async () => {
 test('审计只记长度与预览，不记全文', () => {
   const dir = tmpDir();
   appendAudit({ key: 'claude:abc', agent: 'claude', message: '这是一条很长的消息'.repeat(50) }, { dir });
-  const line = JSON.parse(fs.readFileSync(path.join(dir, 'audit.log'), 'utf8').trim());
+  const line = exportAuditEvents({ dir })[0];
   assert.ok(line.ts);
   assert.equal(line.key, 'claude:abc');
   assert.ok(line.length > 80);

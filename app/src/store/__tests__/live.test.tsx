@@ -91,3 +91,85 @@ test('a capped reconnect fills every missing page, preserves older history and r
     expect(show.events.map((e) => e.id)).toEqual(['first', 'second', 'third', 'fourth']);
   } finally { if (view) await act(async () => { view.unmount(); }); }
 });
+
+test('SSE v1 resync preserves pre-disconnect cursor and paginates multi-page eventsAfter', async () => {
+  let show!: ReturnType<typeof useSessionLive>;
+  let view!: ReactTestRenderer;
+  const events = jest.fn(async () => ({
+    events: [event('init')],
+    endOffset: 100,
+    nextBefore: null,
+    cursor: { fileId: '1:1', offset: 100 },
+  }));
+  const eventsAfter = jest.fn()
+    .mockResolvedValueOnce({
+      events: [event('missed-1')],
+      cursor: { fileId: '1:1', offset: 300 },
+      hasMore: true,
+      gap: false,
+      nextBefore: null,
+    })
+    .mockResolvedValueOnce({
+      events: [event('missed-2')],
+      cursor: { fileId: '1:1', offset: 500 },
+      hasMore: false,
+      gap: false,
+      nextBefore: null,
+    });
+  const state = jest.fn(async () => ({ latestTurn: null, queued: [] }));
+  const stream = jest.fn<ReturnType<Client['stream']>, Parameters<Client['stream']>>(() => jest.fn());
+  useConnection.setState({ client: { events, eventsAfter, state, stream } as unknown as Client });
+  function Screen() { show = useSessionLive('resync-v1'); return null; }
+  try {
+    await act(async () => { view = create(<Screen />); });
+    await act(async () => {
+      const frame = stream.mock.calls[0][1];
+      frame({
+        type: 'resync',
+        data: {
+          v: 1,
+          seq: 10,
+          reason: 'epoch_mismatch',
+          snapshot: {
+            key: 'resync-v1',
+            agent: 'claude',
+            running: false,
+            waiting: false,
+            host: 'idle',
+            turn: null,
+            queued: [],
+            queueLength: 0,
+            pendingAsk: null,
+            cursor: { fileId: '1:1', offset: 500 },
+          },
+        },
+      });
+    });
+    expect(eventsAfter).toHaveBeenNthCalledWith(1, 'resync-v1', '1:1:100', 200);
+    expect(eventsAfter).toHaveBeenNthCalledWith(2, 'resync-v1', '1:1:300', 200);
+    expect(show.events.map((e) => e.id)).toEqual(['init', 'missed-1', 'missed-2']);
+  } finally { if (view) await act(async () => { view.unmount(); }); }
+});
+
+test('terminal HTTP 401/404 stream errors do not spin-reconnect', async () => {
+  jest.useFakeTimers();
+  let view!: ReactTestRenderer;
+  const events = jest.fn(async () => ({ events: [], endOffset: 0, nextBefore: null }));
+  const state = jest.fn(async () => ({ latestTurn: null, queued: [] }));
+  const stream = jest.fn<ReturnType<Client['stream']>, Parameters<Client['stream']>>(() => jest.fn());
+  useConnection.setState({ client: { events, state, stream } as unknown as Client });
+  function Screen() { useSessionLive('term-401'); return null; }
+  try {
+    await act(async () => { view = create(<Screen />); });
+    expect(stream).toHaveBeenCalledTimes(1);
+    const onError = stream.mock.calls[0][2];
+    await act(async () => {
+      onError?.(Object.assign(new Error('revoked'), { status: 401 }) as never);
+      jest.advanceTimersByTime(30_000);
+    });
+    expect(stream).toHaveBeenCalledTimes(1);
+  } finally {
+    if (view) await act(async () => { view.unmount(); });
+    jest.useRealTimers();
+  }
+});

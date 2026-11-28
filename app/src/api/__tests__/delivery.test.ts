@@ -30,11 +30,11 @@ test('a lost response reuses the request ID and an accepted send survives a fail
   expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body).requestId)).toEqual(['message-one', 'message-one']);
 });
 
-test('promoting a queued message sends only its ID in a single request', async () => {
+test('promoting a queued message sends a single v1 promote request', async () => {
   fetchMock.mockResolvedValueOnce(accepted());
   await client.promoteQueued('example', 'queued-one');
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url, init] = fetchMock.mock.calls[0];
-  expect(url).toBe('https://baton.example.test/api/sessions/example/queue/promote');
-  expect(JSON.parse(init.body)).toEqual({ id: 'queued-one' });
+  expect(url).toBe('https://baton.example.test/api/v1/sessions/example/queue/queued-one/promote');
+  expect(init.method).toBe('POST');
 });

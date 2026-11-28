@@ -39,6 +39,7 @@ const NOT_REQUEST_HANDLERS = new Set([
   // 给它们开路由等于给外部一个「立刻抢跑队列」的入口，那正是队列要防的并发。
   'drainQueue',
   'reconcileQueues',
+  'settleRecoveredTurn',
   // Codex 目标的「接着干」：触发者是「上一轮 ok 地结束、目标还 active」，不是 HTTP 请求——
   // 开路由等于给外部一个「再起一轮」的入口。和它配套的几个常量一并不算
   'continueGoal',
@@ -119,7 +120,7 @@ test('每条路由都能被真实请求命中（不返回 404）', async () => {
   const base = `http://127.0.0.1:${server.address().port}`;
   const headers = { Authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
 
-  const list = await (await fetch(`${base}/api/sessions`, { headers })).json();
+  const list = await (await fetch(`${base}/api/v1/sessions`, { headers })).json();
   const sampleKey = list.chains[0].members[0].key;
 
   try {
@@ -129,7 +130,7 @@ test('每条路由都能被真实请求命中（不返回 404）', async () => {
       const res = await fetch(url, {
         method: route.method,
         headers,
-        body: route.method === 'POST' ? '{}' : undefined,
+        body: route.method === 'POST' || route.method === 'PATCH' ? '{}' : undefined,
         signal: ctrl.signal,
       });
       // SSE 不会自己结束，取到响应头就够
@@ -155,17 +156,23 @@ test('每条路由都能被真实请求命中（不返回 404）', async () => {
   }
 });
 
-test('未登记的路径仍然返回带 fix 的 404', async () => {
+test('未登记的 /api/v1/ 路径返回带 fix 的 404，旧 /api/* 路径返回 api_version_removed', async () => {
   const ctx = boot();
   const server = createServer(ctx);
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    const res = await fetch(`${base}/api/nope`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    const res = await fetch(`${base}/api/v1/nope`, { headers: { Authorization: `Bearer ${TOKEN}` } });
     assert.equal(res.status, 404);
     const body = await res.json();
     assert.equal(body.error.code, 'not_found');
     assert.ok(body.error.fix);
+
+    const legacy = await fetch(`${base}/api/sessions`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+    assert.equal(legacy.status, 404);
+    const legacyBody = await legacy.json();
+    assert.equal(legacyBody.error.code, 'api_version_removed');
+    assert.ok(legacyBody.error.fix);
   } finally {
     await new Promise((r) => server.close(r));
   }
@@ -177,8 +184,8 @@ test('方法不匹配时不会误命中同路径的另一条路由', async () =>
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
-    // /api/sessions 上 GET 是列表、POST 是新建；DELETE 两者都不是
-    const res = await fetch(`${base}/api/sessions`, {
+    // /api/v1/sessions 上 GET 是列表、POST 是新建；DELETE 两者都不是
+    const res = await fetch(`${base}/api/v1/sessions`, {
       method: 'DELETE', headers: { Authorization: `Bearer ${TOKEN}` },
     });
     assert.equal(res.status, 404);
@@ -191,14 +198,26 @@ test('方法不匹配时不会误命中同路径的另一条路由', async () =>
 
 const GUEST = { id: 'friend', name: 'Alice', roots: ['C:\\ws\\friend'], allowSend: null };
 
-test('访客不能铸配对码——堵住提权', async () => {
-  // 加固前：任何已认证者都能铸码，而铸出来的码兑换的是 owner 凭据。
-  // 访客铸一个、自己兑一下就成了 owner，工作区隔离当场归零。
-  const auth = createAuth({ token: TOKEN, principals: [OWNER, GUEST] });
-  const mint = buildRoutes({ auth }).find((r) => r.name === 'mintPairingCode');
-  const r = await mint.run({ body: {}, principal: GUEST });
-  assert.equal(r.status, 403);
-  assert.match(r.body.error.fix, /owner/);
+test('访客不能铸配对码——server 中间件统一拦截提权', async () => {
+  const ctx = boot();
+  ctx.auth = createAuth({ token: TOKEN, principals: [OWNER, GUEST] });
+  const server = createServer(ctx);
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const guestBearer = ctx.auth.verifyPair(ctx.auth.newPairingCode('friend')).bearer;
+    const res = await fetch(`${base}/api/v1/pair/codes`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${guestBearer}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(res.status, 403);
+    const body = await res.json();
+    assert.equal(body.error.code, 'owner_only');
+    assert.match(body.error.fix, /owner/);
+  } finally {
+    await new Promise((r) => server.close(r));
+  }
 });
 
 test('owner 能给指定身份铸码', async () => {
@@ -216,5 +235,5 @@ test('给不存在的身份铸码：400 且列出可用身份', async () => {
   const r = await mint.run({ body: { for: 'nobody' }, principal: OWNER });
   assert.equal(r.status, 400);
   assert.match(r.body.error.fix, /friend/);
-  assert.match(r.body.error.fix, /principals\.json/);
+  assert.match(r.body.error.fix, /baton guest add/);
 });

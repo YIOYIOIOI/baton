@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"22222222-2222-4222-8222-222222222222"}
+{"type":"turn.started"}
+{"type":"error","message":"Reconnecting... 1/5"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"All tests pass."}}
+{"type":"turn.completed","usage":{"input_tokens":500,"output_tokens":42}}

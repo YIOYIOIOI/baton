@@ -6,8 +6,10 @@ import { runBuffered } from './agent/spawn.js';
 import { agyLaunch } from './agent/agy.js';
 import { windowsFilePwsh } from './file-identity.js';
 import { claudeLoggedIn, claudeConfigDir } from './agent/preflight.js';
-import { pickNetworkAddresses } from './lan.js';
+import { pickNetworkAddresses, formatHttpUrl } from './lan.js';
 import { VERSION } from './version.js';
+import { readRecentLogs, redactFields, redactPath } from './infra/log.js';
+import { collectDiagnostics } from './infra/diagnostics.js';
 
 async function probeBinary(cmd, runtime = null) {
   try {
@@ -74,7 +76,7 @@ export async function runDoctor({
     const availability = pwsh.file ? 'present' : (pwsh.present ? 'present, invalid executable' : 'missing or unavailable');
     checks.push({
       id: 'file-verifier', status: pwsh.file ? 'ok' : 'warn',
-      detail: `${location} (${availability}) for GET /api/sessions/:key/file and GET /api/sessions/:key/upload`,
+      detail: `${location} (${availability}) for GET /api/v1/sessions/:key/file and GET /api/v1/sessions/:key/uploads/:name`,
       fix: pwsh.file ? null : 'Install PowerShell 7 or set BATON_PWSH7 to the canonical absolute path of a trusted pwsh.exe, then restart Baton.',
     });
   }
@@ -121,5 +123,60 @@ export async function runDoctor({
     config: { host: config.host, port: config.port, allowSend: config.allowSend, publicUrl: config.publicUrl ?? null },
     network,
     checks,
+  };
+}
+
+/**
+ * Produce a single redacted JSON diagnostic bundle safe to attach to GitHub issues (§12.2).
+ * Combines doctor checks + diagnostics snapshot (live daemon if reachable, else local) + last 1000 redacted log lines.
+ */
+export async function runDoctorBundle(opts = {}) {
+  const batonDir = opts.batonDir ?? BATON_DIR;
+  const config = opts.config ?? loadConfig({ dir: batonDir });
+  const doctor = await runDoctor({ ...opts, batonDir, config });
+  const safeDoctor = {
+    ...doctor,
+    checks: doctor.checks.map((c) => ({
+      ...c,
+      detail: c.id === 'state'
+        ? `${redactPath(batonDir)} (state dir redacted)`
+        : c.id === 'network'
+          ? `LAN: ${doctor.network.lan ?? 'none'}, Tailscale: ${doctor.network.tailscale ?? 'none'}, publicUrl: ${doctor.config.publicUrl ? '<configured>' : 'unset'}`
+          : String(redactFields(c.detail)),
+      fix: c.fix ? String(redactFields(c.fix)) : null,
+    })),
+    config: {
+      host: doctor.config.host,
+      port: doctor.config.port,
+      allowSend: doctor.config.allowSend,
+      hasPublicUrl: Boolean(doctor.config.publicUrl),
+    },
+  };
+  let diagnostics = collectDiagnostics({ dir: batonDir, config });
+  // If local daemon is running and token is readable, fetch live diagnostics snapshot too
+  if (opts.fetchImpl !== null) {
+    try {
+      const tokenPath = path.join(batonDir, 'token');
+      if (fs.existsSync(tokenPath)) {
+        const token = fs.readFileSync(tokenPath, 'utf8').trim();
+        const host = config.host === '0.0.0.0' || config.host === '::' ? '127.0.0.1' : config.host;
+        const doFetch = opts.fetchImpl ?? fetch;
+        const res = await doFetch(`${formatHttpUrl(host, config.port)}/api/v1/diagnostics`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(2000),
+        });
+        if (res.ok) diagnostics = await res.json();
+      }
+    } catch {
+      // Fall back to offline diagnostics snapshot
+    }
+  }
+  const recentLogs = readRecentLogs(opts.logLimit ?? 1000, { dir: batonDir });
+  return {
+    generatedAt: new Date().toISOString(),
+    version: VERSION,
+    doctor: safeDoctor,
+    diagnostics,
+    recentLogs,
   };
 }

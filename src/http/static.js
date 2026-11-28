@@ -27,12 +27,36 @@ import { canonicalPath, under, UPLOAD_DIR } from '../scope.js';
  */
 
 const HERE = path.dirname(url.fileURLToPath(import.meta.url));
-export const LEGACY_DIR = path.join(HERE, '..', 'web');
 export const EXPO_DIR = path.join(HERE, '..', '..', 'app', 'dist');
 export const SPA_DIR = path.join(HERE, '..', '..', 'web', 'dist');
 
-/** 三套可发布的资源树都保留给客户端，包括暂未被当前 UA 选中的构建。 */
-export function inWebRoot(realTarget, roots = [LEGACY_DIR, EXPO_DIR, SPA_DIR]) {
+/** Static build-instruction page returned when neither `web/dist/` nor `app/dist/` is built (ADR-11, §4.2). */
+export const MISSING_UI_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Baton — 需要先构建前端界面</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f1115; color: #e6e9ef; max-width: 640px; margin: 10vh auto; padding: 0 24px; line-height: 1.65; }
+    h1 { font-size: 1.4rem; margin-bottom: 0.75rem; }
+    pre { background: #181c24; border: 1px solid #2b3240; border-radius: 8px; padding: 14px 16px; overflow-x: auto; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .hint { color: #9aa4b2; font-size: 0.92rem; }
+  </style>
+</head>
+<body>
+  <h1>Baton 守护进程正在运行，但前端界面尚未构建</h1>
+  <p>未检测到 <code>web/dist/</code> 或 <code>app/dist/</code>。请在仓库根目录执行构建后刷新本页：</p>
+  <pre><code>npm run setup
+npm run build</code></pre>
+  <p class="hint">也可以只构建桌面 Web（<code>npm run web:build</code>）或移动 PWA（<code>npm run build:web</code>）。API 服务已在 <code>/api/v1/*</code> 正常运行。</p>
+</body>
+</html>
+`;
+
+/** 两套可发布的资源树都保留给客户端，包括暂未被当前 UA 选中的构建。 */
+export function inWebRoot(realTarget, roots = [EXPO_DIR, SPA_DIR]) {
   return roots.some((root) => under(realTarget, root) || under(realTarget, canonicalPath(root)));
 }
 
@@ -86,22 +110,22 @@ export function isMobileUA(ua) {
  * 资源路径不会串：Expo 导出走 `/_expo/`，Vite 走 `/assets/`，各取各的。
  * 同一个浏览器的 UA 在一次会话里是稳定的，所以 HTML 和它的资源来自同一套。
  */
-export function pickWebRoot({ mobile = false } = {}) {
-  const spa = isFile(path.join(SPA_DIR, 'index.html'));
-  const expo = isFile(path.join(EXPO_DIR, 'index.html'));
+export function pickWebRoot({ mobile = false, webDist = SPA_DIR, appDist = EXPO_DIR } = {}) {
+  const spa = isFile(path.join(webDist, 'index.html'));
+  const expo = isFile(path.join(appDist, 'index.html'));
   if (spa && expo) {
-    return mobile ? { dir: EXPO_DIR, kind: 'expo' } : { dir: SPA_DIR, kind: 'spa' };
+    return mobile ? { dir: appDist, kind: 'expo' } : { dir: webDist, kind: 'spa' };
   }
-  if (spa) return { dir: SPA_DIR, kind: 'spa' };
-  if (expo) return { dir: EXPO_DIR, kind: 'expo' };
-  return { dir: LEGACY_DIR, kind: 'legacy' };
+  if (spa) return { dir: webDist, kind: 'spa' };
+  if (expo) return { dir: appDist, kind: 'expo' };
+  return { dir: null, kind: 'missing' };
 }
 
 /** 启动横幅与报错里用的人话目录名。 */
 export function webRootLabel(kind) {
   if (kind === 'spa') return 'web/dist/';
   if (kind === 'expo') return 'app/dist/';
-  return 'src/web/';
+  return '(未构建：请运行 npm run build)';
 }
 
 /** 目录里的 `[param].html` / `[param]` —— Expo 导出的动态路由就长这样。 */

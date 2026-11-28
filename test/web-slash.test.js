@@ -47,3 +47,53 @@ test(`${side}：replaceToken：换掉那个词、补一个空格，光标落在�
   assert.deepEqual(replaceToken(w, tokenAt(w, 4, '/$'), '$pdf:pdf'), { value: '用 $pdf:pdf ', caret: 11 });
 });
 }
+
+test('web：splitLeadingCommands / joinCommandDraft / stripToken 往返与边界', () => {
+  const known = new Map([
+    ['goal', { mention: '/', name: 'goal', desc: '定目标', group: 'builtin' }],
+    ['compact', { mention: '/', name: 'compact', desc: '压上下文', group: 'builtin' }],
+    ['simplify', { mention: '/', name: 'simplify', desc: '简化代码', group: 'skill' }],
+    ['pdf', { mention: '$', name: 'pdf', desc: '读 PDF', group: 'skill' }],
+  ]);
+
+  // 还没按空格 / Tab：留在正文里，不抢菜单
+  assert.deepEqual(web.splitLeadingCommands('/goal', known, '/'), { chips: [], body: '/goal' });
+  // 按 Tab 后补出空格：转为胶囊
+  const one = web.splitLeadingCommands('/goal 修完单测', known, '/');
+  assert.equal(one.chips.length, 1);
+  assert.equal(one.chips[0].name, 'goal');
+  assert.equal(one.body, '修完单测');
+  assert.equal(web.joinCommandDraft(one.chips, one.body), '/goal 修完单测');
+
+  // 多个命令与空正文往返
+  const multi = web.splitLeadingCommands('/goal /simplify ', known, '/');
+  assert.deepEqual(multi.chips.map((c) => c.name), ['goal', 'simplify']);
+  assert.equal(multi.body, '');
+  assert.equal(web.joinCommandDraft(multi.chips, multi.body), '/goal /simplify ');
+
+  // Codex $ 技能
+  const codex = web.splitLeadingCommands('$pdf 帮我看第三页', known, '/$');
+  assert.equal(codex.chips[0].mention, '$');
+  assert.equal(codex.chips[0].name, 'pdf');
+  assert.equal(codex.body, '帮我看第三页');
+
+  // 未知词与路径不误识别
+  assert.deepEqual(web.splitLeadingCommands('/unknown foo', known, '/'), { chips: [], body: '/unknown foo' });
+  assert.deepEqual(web.splitLeadingCommands('/usr/bin foo', known, '/'), { chips: [], body: '/usr/bin foo' });
+
+  // stripToken：句首、句中、句尾都保持单空格与正确光标
+  assert.deepEqual(web.stripToken('/go', web.tokenAt('/go', 3, '/')), { body: '', caret: 0 });
+  assert.deepEqual(web.stripToken('帮我 /sim', web.tokenAt('帮我 /sim', 7, '/')), { body: '帮我', caret: 2 });
+  assert.deepEqual(web.stripToken('先 /sim 再说', web.tokenAt('先 /sim 再说', 6, '/')), { body: '先 再说', caret: 2 });
+});
+
+test('web：commandIcon 为常见命令与分组返回稳定语义图标', () => {
+  assert.equal(web.commandIcon('goal', 'builtin'), 'timer');
+  assert.equal(web.commandIcon('compact', 'builtin'), 'compress');
+  assert.equal(web.commandIcon('context', 'builtin'), 'gauge');
+  assert.equal(web.commandIcon('code-review', 'builtin'), 'shield');
+  assert.equal(web.commandIcon('simplify', 'skill'), 'spark');
+  assert.equal(web.commandIcon('custom-skill', 'skill'), 'spark');
+  assert.equal(web.commandIcon('foo:bar', 'plugin'), 'plug');
+  assert.equal(web.commandIcon('unknown-cmd', 'builtin'), 'command');
+});

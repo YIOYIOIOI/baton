@@ -7,6 +7,7 @@ Welcome to the engineering documentation for **Baton**.
 | Document | Audience & Scope |
 |---|---|
 | [Installation & Operations](installation.md) | Prebuilt tarball install, building from source (`npm run setup`), Tailscale, Cloudflare Quick/Named Tunnels, OS autostart, and guest isolation |
+| [Design Document (简体中文)](design.md) | Design principles, current-state assessment, and the v0.3 target architecture: session actors, agent adapter interface, unified SQLite state, protocol v1, security model, and roadmap |
 | [Architecture Overview](architecture.md) | Local-first transcript discovery, zero-dependency Node 24 daemon, bounded JSONL tailing, SSE catch-up, process-tree reaping, and security boundaries |
 | [CLI & Configuration](cli.md) | `baton` subcommands (`start`, `pair`, `doctor`, `tunnel`, `revoke-legacy`), flags, `~/.baton/config.json`, and `principals.json` |
 | [HTTP & SSE Wire API](api.md) | REST endpoints, cookie/Bearer HMAC authentication, SSE streaming, error envelope, and client contracts |

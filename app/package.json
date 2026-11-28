@@ -1,7 +1,7 @@
 {
   "name": "app",
   "main": "expo-router/entry",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "dependencies": {
     "@react-native-segmented-control/segmented-control": "2.5.7",
@@ -60,6 +60,20 @@
   },
   "private": true,
   "jest": {
-    "preset": "jest-expo"
+    "preset": "jest-expo",
+    "moduleDirectories": [
+      "node_modules",
+      "<rootDir>/node_modules"
+    ],
+    "moduleNameMapper": {
+      "^@babel/runtime/(.*)$": "<rootDir>/node_modules/@babel/runtime/$1",
+      "^@baton/protocol$": "<rootDir>/../packages/protocol/index.js",
+      "^@baton/tokens$": "<rootDir>/../packages/tokens/index.js",
+      "^@baton/i18n$": "<rootDir>/../packages/i18n/index.js",
+      "^@baton/client-core$": "<rootDir>/../packages/client-core/index.js"
+    },
+    "transformIgnorePatterns": [
+      "node_modules/(?!((jest-)?react-native|@react-native(-community)?)|expo(nent)?|@expo(nent)?/.*|@expo-google-fonts/.*|react-navigation|@react-navigation/.*|@sentry/react-native|native-base|react-native-svg|@baton/.*)"
+    ]
   }
 }

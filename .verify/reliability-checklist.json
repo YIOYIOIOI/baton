@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "id": "auth-local-and-principal-boundary",
+      "trigger": "HTTP auth, principal/device authorization, route gating, or local-only checks are modified",
+      "fileGlobs": ["src/http/auth.js", "src/http/routes.js", "src/http/handlers/**", "src/principals.js", "src/devices.js", "src/revocations.js"],
+      "check": "Verify owner-only and local-only endpoints enforce loopback socket + loopback Host/Origin/Referer + absence of proxy/tunnel headers, re-check authorization after reading request bodies, and never leak absolute host paths or credentials.",
+      "history": "Grounded in Baton device-access hardening (PR #20) and local terminal endpoint isolation"
+    },
+    {
+      "id": "subprocess-binary-and-cwd-safety",
+      "trigger": "Agent CLI invocation, terminal launcher, or session turn execution is modified",
+      "fileGlobs": ["src/agent/**", "src/http/handlers/turns.js", "src/http/handlers/terminal.js", "src/http/handlers/create.js"],
+      "check": "Confirm resumed turns and local terminals never fall back to process.cwd() on missing/relative/unavailable cwd, resolve host executables strictly outside the session workspace, avoid shell interpolation of untrusted inputs, and reject control chars or leading-dash option injection in model/sessionId/title.",
+      "history": "Prevents workspace binary hijacking, wrong-cwd resume (48b9b96), and CLI flag injection"
+    },
+    {
+      "id": "compat-persisted-state-and-cache",
+      "trigger": "Config, prefs, head/tail caches, or transcript parsers are modified",
+      "fileGlobs": ["src/config.js", "src/permission.js", "src/runtime/**", "src/cache.js", "src/repo.js", "src/jsonl.js"],
+      "check": "Verify backward compatibility with legacy config shapes (e.g. scalar permissionMode), corrupted prefs values (invalid model/effort must not suppress defaultEffort fallback), and incomplete append-only transcript heads.",
+      "history": "Prevents head-cache poisoning on late cwd appends and corrupted prefs breaking defaults"
+    },
+    {
+      "id": "client-ui-typecheck-and-cross-platform",
+      "trigger": "Desktop web UI (web/) or mobile PWA UI (app/) components, styles, or API contracts are modified",
+      "fileGlobs": ["web/src/**", "app/src/**"],
+      "check": "Confirm both web (tsc -b --noEmit + oxlint + vite build + test/web*.test.js) and app (npx tsc --noEmit -p . + expo lint + jest + expo export) pass with zero errors, especially Platform.OS === 'web' conditional styles and shared API types.",
+      "history": "Catches RN-Web StyleSheet spread TS errors (a864da0) before CI"
+    },
+    {
+      "id": "e2e-and-test-isolation",
+      "trigger": "Unit tests, E2E harnesses, or host fixtures are modified",
+      "fileGlobs": ["test/**"],
+      "check": "Verify tests never read/write real ~/.baton, ~/.claude, ~/.codex, ~/.gemini, or port 3002; avoid .skip/xit or hardcoded sleep workarounds; verify cross-platform behavior on Windows, macOS, and Linux.",
+      "history": "Prevents test leakage into owner host state and cross-platform CI regressions"
+    },
+    {
+      "id": "oss-and-release-hygiene",
+      "trigger": "Scripts, workflows, package manifests, or public-facing files are modified",
+      "fileGlobs": ["scripts/**", ".github/**", "package.json", "README.md", "CHANGELOG.md"],
+      "check": "Run npm run oss:check (and --release-dir on unpacked npm pack when packaging changes) to confirm zero secrets, real home path segments, private history, or local-only files enter tracked or packaged trees.",
+      "history": "Enforces Baton private-dev / public-OSS boundary"
+    }
+  ]
+}

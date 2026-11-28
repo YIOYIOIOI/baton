@@ -4,8 +4,12 @@ export const USAGE = [
   'Usage:',
   '  baton [start] [options]   Start the Baton daemon (default command)',
   '  baton pair [--for <id>]   Mint a 12-char pairing code & SVG QR from a running daemon',
-  '  baton doctor [--json]     Diagnose Node, agent CLIs, auth, build bundles, and network IPs',
+  '  baton doctor [--json|--bundle]  Diagnose Node, agent CLIs, auth, bundles, or export redacted issue bundle',
   '  baton tunnel [--port N]   Start a Cloudflare Quick Tunnel (trycloudflare.com)',
+  '  baton migrate --export-v02 [--out <dir>]  Export baton.db back into v0.2 layout for rollback',
+  '  baton audit export [--limit N]  Export audit trail from baton.db as JSONL',
+  '  baton service install|uninstall|status|start|stop|restart [--scheduler task|startup]  Manage OS background service',
+  '  baton guest list | add <id> [--root <path>] [--name <name>] [--read-only] | remove <id>',
   '  baton --help | -h         Show this help',
   '  baton --version | -v      Show version',
   '',
@@ -38,9 +42,13 @@ function readVal(argv, idx, flag) {
  * @returns {
  *   | { ok: false, error: string, fix: string }
  *   | { ok: true, cmd: 'help' | 'version' }
- *   | { ok: true, cmd: 'doctor', json: boolean }
+ *   | { ok: true, cmd: 'doctor', json: boolean, bundle?: boolean }
  *   | { ok: true, cmd: 'pair', for: string | null, host?: string, port?: number }
  *   | { ok: true, cmd: 'tunnel', port: number | null }
+ *   | { ok: true, cmd: 'migrate', exportV02: true, outDir: string | null }
+ *   | { ok: true, cmd: 'audit', action: 'export', limit: number | null }
+ *   | { ok: true, cmd: 'service', args: string[] }
+ *   | { ok: true, cmd: 'guest', args: string[] }
  *   | { ok: true, cmd: 'start', host: string | null, port: number | null, quickTunnel: boolean, readOnly: boolean }
  * }
  */
@@ -97,11 +105,13 @@ export function parseCliArgs(argv) {
 
   if (first === 'doctor') {
     let json = false;
+    let bundle = false;
     for (let i = 1; i < args.length; i += 1) {
       if (args[i] === '--json') json = true;
-      else return { ok: false, error: `Unknown doctor option: ${args[i]}`, fix: 'Use `baton doctor` or `baton doctor --json`.' };
+      else if (args[i] === '--bundle') { bundle = true; json = true; }
+      else return { ok: false, error: `Unknown doctor option: ${args[i]}`, fix: 'Use `baton doctor`, `baton doctor --json`, or `baton doctor --bundle`.' };
     }
-    return { ok: true, cmd: 'doctor', json };
+    return { ok: true, cmd: 'doctor', json, ...(bundle ? { bundle: true } : {}) };
   }
 
   if (first === 'tunnel') {
@@ -121,6 +131,56 @@ export function parseCliArgs(argv) {
       }
     }
     return { ok: true, cmd: 'tunnel', port };
+  }
+
+  if (first === 'migrate') {
+    let exportV02 = false;
+    let outDir = null;
+    for (let i = 1; i < args.length; i += 1) {
+      if (args[i] === '--export-v02') exportV02 = true;
+      else if (args[i] === '--out') {
+        const v = readVal(args, i, '--out');
+        if (!v.ok) return v;
+        outDir = v.value;
+        i += 1;
+      } else {
+        return { ok: false, error: `Unknown migrate option: ${args[i]}`, fix: 'Use `baton migrate --export-v02 [--out <dir>]`.' };
+      }
+    }
+    if (!exportV02) {
+      return { ok: false, error: 'Missing required migrate flag: --export-v02', fix: 'Use `baton migrate --export-v02 [--out <dir>]`.' };
+    }
+    return { ok: true, cmd: 'migrate', exportV02: true, outDir };
+  }
+
+  if (first === 'audit') {
+    if (args[1] !== 'export') {
+      return { ok: false, error: `Unknown audit action: ${args[1] ?? '(missing)'}`, fix: 'Use `baton audit export [--limit N]`.' };
+    }
+    let limit = null;
+    for (let i = 2; i < args.length; i += 1) {
+      if (args[i] === '--limit') {
+        const v = readVal(args, i, '--limit');
+        if (!v.ok) return v;
+        const n = Number(v.value);
+        if (!Number.isInteger(n) || n < 1) {
+          return { ok: false, error: `Invalid limit: ${v.value}`, fix: 'Pass a positive integer for --limit.' };
+        }
+        limit = n;
+        i += 1;
+      } else {
+        return { ok: false, error: `Unknown audit option: ${args[i]}`, fix: 'Use `baton audit export [--limit N]`.' };
+      }
+    }
+    return { ok: true, cmd: 'audit', action: 'export', limit };
+  }
+
+  if (first === 'service') {
+    return { ok: true, cmd: 'service', args: args.slice(1) };
+  }
+
+  if (first === 'guest') {
+    return { ok: true, cmd: 'guest', args: args.slice(1) };
   }
 
   let idx = 0;

@@ -1,9 +1,10 @@
 import { create } from 'zustand';
 import { Platform } from 'react-native';
 import { fetch as expoFetch } from 'expo/fetch';
+import { linkToConnectionState, type ConnectionState } from '@baton/client-core';
 import { BatonError, createClient, type Client } from '../api/client';
 import { HEARTBEAT_MS, STALE_AFTER_MS } from '../api/classify';
-import type { LinkAxis } from '../api/types';
+import type { CapabilitiesResponse, LinkAxis } from '../api/types';
 import {
   clearPendingUnpair, clearToken, loadCredentials, normalizeBaseUrl,
   saveNativeCredential, savePendingUnpair, type NativeCredential,
@@ -26,8 +27,10 @@ type State = {
   pendingUnpair: boolean;
   unpairStorageError: boolean;
   link: LinkAxis;
+  connectionState: ConnectionState;
   lastHeardAt: number;
   client: Client | null;
+  capabilities: CapabilitiesResponse | null;
   principalAccess: { scope: string; allowSend: boolean } | null;
   boot: () => Promise<void>;
   pair: (baseUrl: string, code: string) => Promise<void>;
@@ -66,7 +69,7 @@ function build(baseUrl: string, token: string | null, set: (p: Partial<State>) =
       usePermission.getState().fromHealth(health);
     },
     onHeard: () => { if (revision === current) set({ lastHeardAt: Date.now() }); },
-    onLink: (link) => { if (revision === current) set({ link }); },
+    onLink: (link) => { if (revision === current) set({ link, connectionState: linkToConnectionState(link) }); },
   });
   // Boot, foreground, the session stream and manual refresh can all wake together.
   let checking: ReturnType<Client['health']> | null = null;
@@ -74,7 +77,14 @@ function build(baseUrl: string, token: string | null, set: (p: Partial<State>) =
     ...client,
     health() {
       if (!checking) {
-        checking = client.health().catch((error) => {
+        checking = client.health().then((h) => {
+          if (isActive()) {
+            void client.capabilities?.().then((caps) => {
+              if (isActive() && caps && typeof caps === 'object' && 'agents' in caps) set({ capabilities: caps });
+            }).catch(() => {});
+          }
+          return h;
+        }).catch((error) => {
           if (isActive() && error instanceof BatonError && error.status === 401) clearAccess();
           throw error;
         }).finally(() => { checking = null; });
@@ -92,7 +102,7 @@ export function canSendFor(client: Client, scope: string | null): boolean {
 
 export const useConnection = create<State>((set, get) => ({
   ready: false, baseUrl: null, token: null, locked: false, pendingUnpair: false, unpairStorageError: false,
-  link: 'ok', lastHeardAt: 0, client: null, principalAccess: null,
+  link: 'ok', connectionState: 'online', lastHeardAt: 0, client: null, capabilities: null, principalAccess: null,
 
   async boot() {
     const current = ++revision;
@@ -177,7 +187,7 @@ export const useConnection = create<State>((set, get) => ({
           try { await savePendingUnpair(target); set({ unpairStorageError: false }); }
           catch { /* Keep retrying the original server using the in-memory credential. */ }
         }
-        const response = await expoFetch(`${target.baseUrl}/api/unpair`, {
+        const response = await expoFetch(`${target.baseUrl}/api/v1/unpair`, {
           method: 'POST', credentials: 'omit', redirect: 'error',
           headers: { Authorization: `Bearer ${target.token}` },
         });
@@ -193,7 +203,7 @@ export const useConnection = create<State>((set, get) => ({
   },
 
   heard: () => set({ lastHeardAt: Date.now() }),
-  setLink: (link) => set({ link }),
+  setLink: (link) => set({ link, connectionState: linkToConnectionState(link) }),
 }));
 
 export { HEARTBEAT_MS, STALE_AFTER_MS };

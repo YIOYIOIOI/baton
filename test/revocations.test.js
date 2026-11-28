@@ -16,7 +16,7 @@ import { tmpDir } from './helpers.js';
  */
 
 const TOKEN = 'e'.repeat(64);
-const req = (headers = {}) => ({ headers, url: '/api/sessions' });
+const req = (headers = {}) => ({ headers, url: '/api/v1/sessions' });
 
 test('作废记录落盘，重启（新实例）后仍然作废', () => {
   const file = path.join(tmpDir(), 'revoked.json');

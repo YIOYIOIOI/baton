@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { listDirs, listDrives } from '../src/dirs.js';
-import { browseDirs, makeDir } from '../src/http/handlers/dirs.js';
+import { browseDirs, makeDir, openDir } from '../src/http/handlers/dirs.js';
+import { createServer } from '../src/http/server.js';
+import { createAuth } from '../src/http/auth.js';
+import { closeStore } from '../src/infra/store/db.js';
 import { tmpDir } from './helpers.js';
 
 const OWNER_P = { id: 'owner', name: 'owner', roots: null, allowSend: null };
@@ -171,4 +174,83 @@ test('访客创建目录时区分普通缺失后缀与悬空的父链接', () =>
   assert.equal(fs.existsSync(missing), false);
   assert.equal(browseDirs({ repo: emptyRepo, principal, path: missing }).status, 404);
   assert.equal(makeDir({ config, principal, path: path.join(missing, 'child') }).status, 201);
+});
+
+test('openDir：仅允许本机 owner 打开存在的绝对目录，且拒绝 guest、远端请求与非目录路径', () => {
+  const base = fixture();
+  const localReq = { socket: { remoteAddress: '127.0.0.1' }, headers: { host: '127.0.0.1:3002' } };
+  const remoteReq = { socket: { remoteAddress: '192.168.1.50' }, headers: { host: '192.168.1.10:3002' } };
+  const guest = { id: 'friend', roots: [base] };
+  let opened = null;
+
+  assert.equal(openDir({ principal: guest, req: localReq, path: base, launcher: (p) => { opened = p; } }).status, 403);
+  assert.equal(openDir({ principal: OWNER_P, req: remoteReq, path: base, launcher: (p) => { opened = p; } }).status, 403);
+  assert.equal(openDir({ principal: OWNER_P, req: localReq, path: 'relative', launcher: (p) => { opened = p; } }).status, 400);
+  assert.equal(openDir({ principal: OWNER_P, req: localReq, path: `${base}\nmalicious`, launcher: (p) => { opened = p; } }).status, 400);
+  assert.equal(openDir({ principal: OWNER_P, req: localReq, path: '\\\\server\\share', launcher: (p) => { opened = p; } }).status, 400);
+  assert.equal(openDir({ principal: OWNER_P, req: localReq, path: path.join(base, 'note.txt'), launcher: (p) => { opened = p; } }).status, 400);
+  assert.equal(openDir({ principal: OWNER_P, req: localReq, path: path.join(base, 'missing'), launcher: (p) => { opened = p; } }).status, 404);
+  assert.equal(opened, null);
+
+  const ok = openDir({ principal: OWNER_P, req: localReq, path: path.join(base, 'alpha'), launcher: (p) => { opened = p; } });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.body.ok, true);
+  assert.equal(opened, path.resolve(base, 'alpha'));
+});
+
+test('POST /api/v1/dirs/open 通过 HTTP 服务端拦截代理头与非本机 Origin', async (t) => {
+  const base = fixture();
+  const stateDir = tmpDir();
+  t.after(() => closeStore(stateDir));
+  const alpha = path.join(base, 'alpha');
+  let launched = null;
+  const auth = createAuth({
+    token: 'a'.repeat(64),
+    dir: stateDir,
+    principals: [OWNER_P],
+  });
+  const srv = createServer({
+    repo: emptyRepo,
+    auth,
+    config: { allowSend: true, host: '127.0.0.1', port: 0 },
+    folderLauncher: (p) => { launched = p; },
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  t.after(() => {
+    srv.closeAllConnections?.();
+    return new Promise((r) => srv.close(r));
+  });
+  const { port } = /** @type {import('node:net').AddressInfo} */ (srv.address());
+  const url = `http://127.0.0.1:${port}/api/v1/dirs/open`;
+  const headers = { Authorization: `Bearer ${'a'.repeat(64)}`, 'Content-Type': 'application/json' };
+
+  const proxied = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers, 'X-Forwarded-For': '203.0.113.10' },
+    body: JSON.stringify({ path: alpha }),
+  });
+  assert.equal(proxied.status, 403);
+
+  const cfProxied = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers, 'CF-Connecting-IP': '203.0.113.10' },
+    body: JSON.stringify({ path: alpha }),
+  });
+  assert.equal(cfProxied.status, 403);
+
+  const badOrigin = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers, Origin: 'https://evil.example' },
+    body: JSON.stringify({ path: alpha }),
+  });
+  assert.equal(badOrigin.status, 403);
+  assert.equal(launched, null);
+
+  const localOk = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ path: alpha }),
+  });
+  assert.equal(localOk.status, 200);
+  assert.equal(launched, path.resolve(alpha));
 });

@@ -1,17 +1,15 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { BATON_DIR } from '../config.js';
-import { writeJsonAtomic } from '../json-store.js';
 import { createdConversationObserver, sameDesktopWorkspace } from '../agent/antigravityRun.js';
 import { scopedPath, scopeRepo } from '../scope.js';
 import { currentInstanceId } from './instance.js';
 import { decodeKey, encodeKey } from '../providers.js';
 import { listTurns, startTurn } from './turns.js';
 import { setEffort, setModel } from './prefs.js';
+import { getStoreRepos, CREATION_RETENTION_MS } from '../infra/store/repos.js';
 
-const receiptDir = (dir) => path.join(dir, 'session-creations');
+export { CREATION_RETENTION_MS };
+
 const validId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
-const indexes = new Map();
 
 function boundDirectory(record, dir) {
   if (record.directory === '' || record.directory === 'antigravity') return record.directory;
@@ -35,6 +33,9 @@ function desktopKeys(directory, sessionId) {
 }
 
 export function boundCreationKey(receipt, repo, dir = BATON_DIR) {
+  if (receipt.agent && receipt.agent !== 'antigravity') {
+    return receipt.key && repo.getSession(receipt.key) ? receipt.key : null;
+  }
   const directory = boundDirectory(receipt, dir);
   const keys = [receipt.key, ...desktopKeys(directory, receipt.sessionId)];
   const cwd = receipt.workspace?.path ?? receipt.cwd;
@@ -45,37 +46,29 @@ export function boundCreationKey(receipt, repo, dir = BATON_DIR) {
 }
 
 export function saveCreation(record, dir = BATON_DIR) {
-  if (!validId(record.turnId)) throw new Error('新建回执标识无效');
-  fs.mkdirSync(receiptDir(dir), { recursive: true, mode: 0o700 });
-  writeJsonAtomic(path.join(receiptDir(dir), record.turnId + '.json'), record);
-  indexes.get(dir)?.set(record.turnId, indexed(record, dir));
-  return record;
+  const id = record.turnId ?? record.id;
+  if (!validId(id)) throw new Error('新建回执标识无效');
+  const stamped = { updatedAt: Date.now(), ...record, turnId: id };
+  return getStoreRepos(dir).creations.save(stamped);
 }
 
 export function readCreation(id, dir = BATON_DIR) {
   if (!validId(id)) return null;
-  try { return JSON.parse(fs.readFileSync(path.join(receiptDir(dir), id + '.json'), 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  return getStoreRepos(dir).creations.get(id);
 }
 
 export function settleCreation(record, fields, dir = BATON_DIR) {
   const { evidence: _evidence, prompt: _prompt, reservation: _reservation, ...receipt } = record;
-  return saveCreation({ ...receipt, ...(_evidence?.workspace ? { workspace: _evidence.workspace } : {}), ...fields }, dir);
+  return saveCreation({
+    ...receipt,
+    ...(_evidence?.workspace ? { workspace: _evidence.workspace } : {}),
+    ...fields,
+    updatedAt: Date.now(),
+  }, dir);
 }
 
-function creationIndex(dir) {
-  if (indexes.has(dir)) return indexes.get(dir);
-  const index = new Map();
-  try {
-    for (const name of fs.readdirSync(receiptDir(dir))) {
-      const id = name.slice(0, -5);
-      if (!name.endsWith('.json') || !validId(id)) continue;
-      const receipt = readCreation(id, dir);
-      if (receipt) index.set(id, indexed(receipt, dir));
-    }
-  } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  indexes.set(dir, index);
-  return index;
+export function pruneCreations({ dir = BATON_DIR, now = Date.now(), maxAgeMs = CREATION_RETENTION_MS } = {}) {
+  return getStoreRepos(dir).creations.prune({ now, maxAgeMs });
 }
 
 export function mayClaimCreation(receipt, match, dir = BATON_DIR) {
@@ -85,8 +78,9 @@ export function mayClaimCreation(receipt, match, dir = BATON_DIR) {
   const owns = (identity) => identity?.sessionId === match.id && identity.directory === match.directory;
   if (receipt.reservation && !owns(receipt.reservation)) return false;
   if (receipt.evidence?.claimedId && receipt.evidence.claimedId !== match.id) return false;
-  const text = (s) => s.trim().replaceAll('\r\n', '\n');
-  for (const other of creationIndex(dir).values()) {
+  const text = (s) => String(s ?? '').trim().replaceAll('\r\n', '\n');
+  for (const raw of getStoreRepos(dir).creations.listAll()) {
+    const other = indexed(raw, dir);
     if (other.turnId === receipt.turnId) continue;
     if (other.key === match.key || owns(other) || owns(other.reservation)) return false;
     if (receipt.reservation) continue;
@@ -101,31 +95,32 @@ export function mayClaimCreation(receipt, match, dir = BATON_DIR) {
   return true;
 }
 
-// The daemon holds an exclusive data-directory lease. Reserve the physical desktop session
-// before writing its first turn so a crash between the two files cannot assign it twice.
 export function reserveCreation(receipt, match, dir = BATON_DIR) {
   if (!mayClaimCreation(receipt, match, dir)) return null;
   const key = receipt.reservation?.key ?? match.key;
   if (!desktopKeys(match.directory, match.id).includes(key)) return null;
-  return receipt.reservation?.key ? receipt : saveCreation({ ...receipt, reservation: { sessionId: match.id, directory: match.directory, key } }, dir);
+  return receipt.reservation?.key
+    ? receipt
+    : saveCreation({ ...receipt, reservation: { sessionId: match.id, directory: match.directory, key } }, dir);
 }
 
-// Pick up only submissions left by a previous daemon. This path never opens a bridge connection.
 export function unboundCreationRecovery(repo, { dir = BATON_DIR, onBound = (_turn) => {}, geminiRoot = undefined, principalOf = null } = {}) {
   const pending = new Map();
   let initialized = false;
   return () => {
     if (!initialized) {
       try {
-        for (const [id, receipt] of creationIndex(dir)) {
-          if (receipt.status === 'unconfirmed' && receipt.evidence && !(receipt.ownerId && receipt.ownerId === currentInstanceId())) pending.set(id, null);
+        for (const receipt of getStoreRepos(dir).creations.listAll()) {
+          if (receipt.status === 'unconfirmed' && receipt.evidence && !(receipt.ownerId && receipt.ownerId === currentInstanceId())) {
+            pending.set(receipt.turnId, null);
+          }
         }
         initialized = true;
       } catch { return 1; }
     }
     for (const [id, previous] of pending) {
       try {
-        const receipt = creationIndex(dir).get(id);
+        const receipt = readCreation(id, dir);
         if (receipt?.status !== 'unconfirmed' || !receipt.evidence) { pending.delete(id); continue; }
         const principal = principalOf?.(receipt.principalId);
         if (receipt.principalId !== 'owner' && (!principal || (principal.generation ?? null) !== receipt.generation)) { pending.delete(id); continue; }
@@ -137,8 +132,6 @@ export function unboundCreationRecovery(repo, { dir = BATON_DIR, onBound = (_tur
         if (!match) continue;
         const member = scopeRepo(repo, principal).getSession(match.key);
         if (!member) continue;
-        // The host may switch transcripts after the first turn is durable but before its
-        // receipt is marked identified. Only these two keys describe this physical session.
         const keys = desktopKeys(match.directory, match.id);
         const search = new Set([receipt.reservation?.key, match.key, ...keys]);
         let existing = null;

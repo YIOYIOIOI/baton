@@ -1,0 +1,64 @@
+/* Shared CSS custom properties derived from @baton/tokens/tokens.json (§11.1). */
+:root {
+  --bg-frame: #edeef1;
+  --bg-page: #ffffff;
+  --bg-sunken: #f4f4f6;
+  --bg-raised: #ffffff;
+  --bg-inverse: #22211f;
+  --bg-hover: rgba(34, 33, 31, 0.055);
+  --bg-press: rgba(34, 33, 31, 0.1);
+
+  --tx-primary: #22211f;
+  --tx-secondary: #4a4843;
+  --tx-tertiary: #6e6b66;
+  --tx-inverse: #f7f7f8;
+
+  --accent: #2455ff;
+  --accent-active: #1b40c4;
+  --accent-soft: color-mix(in srgb, #2455ff 8%, #ffffff);
+  --tx-success: #1f6b36;
+  --tx-danger: #b3261e;
+  --tx-warning: #855200;
+
+  --bd-hairline: rgba(34, 33, 31, 0.1);
+  --bd-strong: rgba(34, 33, 31, 0.17);
+  --ring: rgba(34, 33, 31, 0.7);
+
+  --sb: rgba(34, 33, 31, 0.17);
+  --sb-hover: rgba(34, 33, 31, 0.34);
+
+  --ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+  --t-press: 90ms;
+  --t-hover: 140ms;
+  --t-enter: 190ms;
+  --t-layout: 260ms;
+}
+
+:root[data-theme="dark"] {
+  --bg-frame: #0d0d0f;
+  --bg-page: #17171a;
+  --bg-sunken: #1f1f23;
+  --bg-raised: #27272c;
+  --bg-inverse: #f2f0ea;
+  --bg-hover: rgba(242, 240, 234, 0.06);
+  --bg-press: rgba(242, 240, 234, 0.1);
+
+  --tx-primary: #f2f0ea;
+  --tx-secondary: #c4c1b9;
+  --tx-tertiary: #9a968e;
+  --tx-inverse: #17171a;
+
+  --accent: #5c82ff;
+  --accent-active: #7d9bff;
+  --accent-soft: color-mix(in srgb, #5c82ff 13%, #17171a);
+  --tx-success: #7cc48f;
+  --tx-danger: #f2836f;
+  --tx-warning: #e0a94a;
+
+  --bd-hairline: rgba(242, 240, 234, 0.09);
+  --bd-strong: rgba(242, 240, 234, 0.16);
+  --ring: rgba(242, 240, 234, 0.7);
+
+  --sb: rgba(242, 240, 234, 0.17);
+  --sb-hover: rgba(242, 240, 234, 0.32);
+}

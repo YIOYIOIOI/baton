@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "noImplicitAny": false
+  },
+  "include": [
+    "src/core/**/*.js",
+    "src/protocol/**/*.js",
+    "src/security/capabilities.js"
+  ]
+}

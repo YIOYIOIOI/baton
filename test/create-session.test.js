@@ -323,7 +323,7 @@ test('目录不存在时 400，并指向新建目录的端点', async () => {
   });
   assert.equal(r.status, 400);
   assert.equal(r.body.error.code, 'cwd_not_found');
-  assert.match(r.body.error.fix, /\/api\/dirs/);
+  assert.match(r.body.error.fix, /\/api\/v1\/dirs/);
 });
 
 // ── 列表的 cwds 字段 ────────────────────────────

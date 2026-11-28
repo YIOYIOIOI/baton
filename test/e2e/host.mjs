@@ -121,11 +121,11 @@ export async function startHost(t, { guestCanSend = false, extraEnv = null, setu
     }
   }
   async function codeFor(id) {
-    const res = await request('/api/pair/new', { body: { for: id } });
+    const res = await request('/api/v1/pair/codes', { body: { for: id } });
     if (!res.ok) throw new Error('Mint test pairing code: HTTP ' + res.status);
     return (await res.json()).code;
   }
-  const response = await request('/api/sessions');
+  const response = await request('/api/v1/sessions');
   if (!response.ok) throw new Error('List isolated sessions: HTTP ' + response.status);
   const member = (await response.json()).chains.flatMap((chain) => chain.members).find((m) => m.providerId === sessionId);
   if (!member) throw new Error('Fixture session missing from daemon.');

@@ -9,7 +9,7 @@ import { Shell } from './Shell';
 import { Conversation } from './Conversation';
 import { NewSession } from './NewSession';
 import { About } from './About';
-import { getBrowserLock, onBrowserLock, retryBrowserUnpair } from '../../app/src/store/browserSession';
+import { getBrowserLock, onBrowserLock, retryBrowserUnpair } from '@baton/client-core';
 
 /**
  * 路由。手写，没装 react-router——见 router.tsx 抬头。

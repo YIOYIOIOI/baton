@@ -38,7 +38,7 @@ const SYNTHETIC_USERS = new Set([
 const TEXT_EXTS = new Set([
   '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.json', '.md', '.txt',
   '.css', '.html', '.yml', '.yaml', '.ps1', '.sh', '.cmd', '.svg', '.plist',
-  '.jsonl', '.ndjson', '.map', '.toml',
+  '.jsonl', '.ndjson', '.map', '.toml', '.cs', '.manifest',
 ]);
 
 const SECRET_RULES = [

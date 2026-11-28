@@ -2,10 +2,13 @@
 //
 // 2026-10-01 从 src/http/api.js 拆出来（那个文件当时 1661 行、40 个导出）。
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { OWNER_ID } from '../../principals.js';
 import { scopedPath } from '../../scope.js';
 import { listDirs, listDrives } from '../../dirs.js';
+import { isLocalRequest } from '../auth.js';
 import { errorBody } from '../errors.js';
 import { visibleCwds } from './sessions.js';
 
@@ -64,7 +67,7 @@ export function browseDirs({ repo, principal, path: target }) {
       return {
         status: 404,
         body: errorBody('dir_not_found', `目录不存在：${resolved}`,
-          '检查路径拼写，或先用 POST /api/dirs 把它建出来。'),
+          '检查路径拼写，或先用 POST /api/v1/dirs 把它建出来。'),
       };
     }
     return {
@@ -135,4 +138,114 @@ export function makeDir({
     };
   }
   return { status: 201, body: { path: resolved, created: true } };
+}
+
+function isOwner(principal) {
+  return (principal?.roots ?? null) === null && principal?.id === OWNER_ID;
+}
+
+function hasControlChar(s) {
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || c === 0x7f) return true;
+  }
+  return false;
+}
+
+function isSafeLocalAbsoluteDir(target, platform = process.platform) {
+  if (typeof target !== 'string' || !target.trim()) return false;
+  if (hasControlChar(target)) return false;
+  if (platform === 'win32') {
+    // Reject UNC paths (\\host\share) and root-relative paths (\foo, /foo) that bind to process.cwd()'s drive
+    if (target.startsWith('\\\\')) return false;
+    return /^[A-Za-z]:[\\/]/.test(target);
+  }
+  return path.posix.isAbsolute(target);
+}
+
+function resolveOsFileManager(resolvedDir, platform = process.platform, env = process.env) {
+  if (platform === 'win32') {
+    return path.win32.join(env.SystemRoot || 'C:\\Windows', 'explorer.exe');
+  }
+  if (platform === 'darwin') {
+    return '/usr/bin/open';
+  }
+  const dirLower = path.resolve(resolvedDir);
+  for (const seg of String(env.PATH || '').split(path.delimiter)) {
+    if (!seg || !path.posix.isAbsolute(seg)) continue;
+    const absSeg = path.resolve(seg);
+    if (absSeg === dirLower || absSeg.startsWith(`${dirLower}${path.sep}`)) continue;
+    const cand = path.join(absSeg, 'xdg-open');
+    try {
+      if (fs.statSync(cand).isFile()) return cand;
+    } catch { /* continue */ }
+  }
+  return '/usr/bin/xdg-open';
+}
+
+function launchLocalFolder(resolvedDir) {
+  const cmd = resolveOsFileManager(resolvedDir);
+  const child = spawn(cmd, [resolvedDir], {
+    shell: false,
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: false,
+  });
+  child.on('error', () => {
+    // Non-fatal background file manager spawn error
+  });
+  child.unref();
+}
+
+/**
+ * 在宿主机文件管理器中打开本地项目目录（仅限本机 owner 触发）。
+ */
+export function openDir({
+  principal, req, path: target, launcher = launchLocalFolder, stat = fs.statSync,
+}) {
+  if (!isOwner(principal)) {
+    return {
+      status: 403,
+      body: errorBody('owner_only', '只有这台电脑的主人才能打开本地文件夹。',
+        '请以本机 owner 身份操作。'),
+    };
+  }
+  if (!isLocalRequest(req)) {
+    return {
+      status: 403,
+      body: errorBody('local_only', '只能在运行于本机的 Baton 中打开文件夹。',
+        '请在本机桌面应用或 http://127.0.0.1 打开 Baton 后再试。'),
+    };
+  }
+  if (!isSafeLocalAbsoluteDir(target)) {
+    return {
+      status: 400,
+      body: errorBody('bad_path', `不是有效的绝对路径：${JSON.stringify(target)}`,
+        '请传入本机存在的完整目录路径。'),
+    };
+  }
+  const resolved = path.resolve(target);
+  try {
+    if (!stat(resolved).isDirectory()) {
+      return {
+        status: 400,
+        body: errorBody('not_a_directory', `${resolved} 不是目录。`, '请选择一个有效的项目文件夹。'),
+      };
+    }
+  } catch {
+    return {
+      status: 404,
+      body: errorBody('dir_not_found', `目录不存在：${resolved}`, '确认该项目文件夹是否已被移动或删除。'),
+    };
+  }
+  try {
+    launcher(resolved);
+  } catch (err) {
+    return {
+      status: 500,
+      body: errorBody('open_dir_failed', `无法打开文件夹：${err?.message ?? err}`,
+        '请确认系统文件管理器可用后重试。'),
+    };
+  }
+  return { status: 200, body: { ok: true, path: resolved } };
 }

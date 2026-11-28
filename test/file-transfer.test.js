@@ -31,10 +31,10 @@ async function fixture(t, { allowSend = true, maxBodyBytesInFlight = 1024, ...li
 }
 
 // A client can send headers before producing any bytes. These checks use a private loopback fixture.
-function pending(t, url, headers) {
+function pending(t, url, headers, method = 'POST') {
   let req;
   const response = new Promise((resolve, reject) => {
-    req = http.request(url, { method: 'POST', headers }, (res) => {
+    req = http.request(url, { method, headers }, (res) => {
       let body = '';
       res.setEncoding('utf8');
       res.on('data', (part) => { body += part; });
@@ -55,11 +55,11 @@ test('提问令牌、上传写权限和目标目录在接收正文前验证', as
   const outside = tmpDir();
   allowed.sessions.set('gone', { key: 'gone', cwd: path.join(allowed.cwd, 'gone') });
   const cases = [
-    [allowed, '/api/ask', 401],
-    [disabled, '/api/sessions/example/upload?name=a.txt', 403],
-    [allowed, '/api/sessions/missing/upload?name=a.txt', 404],
-    [allowed, '/api/sessions/gone/upload?name=a.txt', 400],
-    [allowed, `/api/uploads?cwd=${encodeURIComponent(outside)}&name=a.txt`, 403],
+    [allowed, '/api/v1/ask', 401],
+    [disabled, '/api/v1/sessions/example/uploads?name=a.txt', 403],
+    [allowed, '/api/v1/sessions/missing/uploads?name=a.txt', 404],
+    [allowed, '/api/v1/sessions/gone/uploads?name=a.txt', 400],
+    [allowed, `/api/v1/uploads?cwd=${encodeURIComponent(outside)}&name=a.txt`, 403],
   ];
   for (const [f, route, status] of cases) {
     const { response } = pending(t, f.base + route, { ...f.headers, 'Content-Length': '12' });
@@ -70,7 +70,7 @@ test('提问令牌、上传写权限和目标目录在接收正文前验证', as
 test('分块配对正文超过大小上限后仍可响应并归还配对预算', async (t) => {
   const limit = 1024;
   const f = await fixture(t);
-  const post = () => pending(t, f.base + '/api/pair', { 'Transfer-Encoding': 'chunked' });
+  const post = () => pending(t, f.base + '/api/v1/pair', { 'Transfer-Encoding': 'chunked' });
   const first = post();
   first.req.end(Buffer.alloc(limit + 1));
   assert.equal((await first.response).status, 413);
@@ -85,9 +85,9 @@ test('新手机仍在配对时，已配对设备能同时上传文件', async (t
   const f = await fixture(t, { maxBodyBytesInFlight: 32 });
   const body = JSON.stringify({ code: f.newCode() });
   const arrived = once(f.server, 'request');
-  const pairing = pending(t, f.base + '/api/pair', { 'Content-Length': Buffer.byteLength(body) });
+  const pairing = pending(t, f.base + '/api/v1/pair', { 'Content-Length': Buffer.byteLength(body) });
   await arrived;
-  const saved = await fetch(f.base + '/api/sessions/example/upload?name=note.txt', {
+  const saved = await fetch(f.base + '/api/v1/sessions/example/uploads?name=note.txt', {
     method: 'POST', headers: f.headers, body: 'saved from my phone',
   });
   assert.equal(saved.status, 201);
@@ -97,7 +97,7 @@ test('新手机仍在配对时，已配对设备能同时上传文件', async (t
 
 test('配对正文过期后回复 408，仍能用原来的配对码重新配对', async (t) => {
   const f = await fixture(t, { maxPairBodiesInFlight: 1, pairBodyTimeoutMs: 400 });
-  const url = f.base + '/api/pair';
+  const url = f.base + '/api/v1/pair';
   const body = JSON.stringify({ code: f.newCode() });
   const arrived = once(f.server, 'request');
   const slow = pending(t, url, { 'Content-Length': Buffer.byteLength(body) });
@@ -112,7 +112,7 @@ test('配对正文过期后回复 408，仍能用原来的配对码重新配对'
 
 test('上传共享预算在取消时释放，超出单请求上限时正常回 413', async (t) => {
   const f = await fixture(t, { maxBodyBytesInFlight: 32 });
-  const url = f.base + '/api/sessions/example/upload?name=a.txt';
+  const url = f.base + '/api/v1/sessions/example/uploads?name=a.txt';
   const arrival = once(f.server, 'request');
   const first = pending(t, url, { ...f.headers, 'Content-Length': '24' });
   const [incoming] = await arrival;
@@ -125,10 +125,10 @@ test('上传共享预算在取消时释放，超出单请求上限时正常回 4
   assert.equal((await large.response).status, 413);
   const saved = await fetch(url, { method: 'POST', headers: f.headers, body: '0123456789abcdef' });
   assert.equal(saved.status, 201);
-  const file = await fetch(url, { headers: f.headers });
+  const file = await fetch(f.base + '/api/v1/sessions/example/uploads/a.txt', { headers: f.headers });
   assert.equal(await file.text(), '0123456789abcdef');
   assert.match(file.headers.get('cache-control') ?? '', /no-store/);
-  const missing = await fetch(f.base + '/api/sessions/example/upload?name=missing.txt', { headers: f.headers });
+  const missing = await fetch(f.base + '/api/v1/sessions/example/uploads/missing.txt', { headers: f.headers });
   assert.equal(missing.status, 404);
   assert.match(missing.headers.get('cache-control') ?? '', /no-store/);
 });
@@ -136,9 +136,9 @@ test('上传共享预算在取消时释放，超出单请求上限时正常回 4
 test('上传期间解除配对，收到最后一段正文时不再写入', async (t) => {
   const f = await fixture(t);
   const arrival = once(f.server, 'request');
-  const upload = pending(t, f.base + '/api/sessions/example/upload?name=old.txt', { ...f.headers, 'Content-Length': '2' });
+  const upload = pending(t, f.base + '/api/v1/sessions/example/uploads?name=old.txt', { ...f.headers, 'Content-Length': '2' });
   await arrival;
-  const unpair = await fetch(f.base + '/api/unpair', { method: 'POST', headers: f.headers });
+  const unpair = await fetch(f.base + '/api/v1/unpair', { method: 'POST', headers: f.headers });
   assert.equal(unpair.status, 200);
   upload.req.end('ok');
   assert.equal((await upload.response).status, 401);
@@ -149,9 +149,9 @@ test('接收 JSON 期间吊销的设备不能再修改会话设置', async (t) =
   const f = await fixture(t);
   const arrival = once(f.server, 'request');
   const body = JSON.stringify({ model: 'default' });
-  const update = pending(t, f.base + '/api/sessions/example/model', { ...f.headers, 'Content-Length': String(Buffer.byteLength(body)) });
+  const update = pending(t, f.base + '/api/v1/sessions/example/model', { ...f.headers, 'Content-Length': String(Buffer.byteLength(body)) }, 'PATCH');
   await arrival;
-  assert.equal((await fetch(f.base + '/api/unpair', { method: 'POST', headers: f.headers })).status, 200);
+  assert.equal((await fetch(f.base + '/api/v1/unpair', { method: 'POST', headers: f.headers })).status, 200);
   update.req.end(body);
   assert.equal((await update.response).status, 401);
 });
@@ -167,7 +167,7 @@ test('可变文件下载只传打开时的长度，缩短时仍以完整 HTTP �
       return original(file, options);
     });
     try {
-      const res = await fetch(`${f.base}/api/sessions/example/file?path=${name}`, { headers: f.headers });
+      const res = await fetch(`${f.base}/api/v1/sessions/example/file?path=${name}`, { headers: f.headers });
       assert.equal(res.status, 200);
       assert.equal(res.headers.get('content-length'), null);
       assert.equal(await res.text(), expected);

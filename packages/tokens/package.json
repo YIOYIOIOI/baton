@@ -1,0 +1,16 @@
+{
+  "name": "@baton/tokens",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./tokens.json": "./tokens.json",
+    "./tokens.css": "./tokens.css"
+  }
+}

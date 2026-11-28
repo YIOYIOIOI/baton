@@ -48,7 +48,7 @@ describe('配置面板', () => {
     expect(code).toMatch(/onBack=/);
     // 只有二次确认那一处是独立 Sheet（它是并列的确认，不是子页）
     expect(code.match(/<Sheet\b/g)?.length).toBe(2);
-    expect(strip(read('components/ui.tsx'))).toMatch(/onBack\?: \(\) => void/);
+    expect(strip(read('components/ui/Sheet.tsx'))).toMatch(/onBack\?: \(\) => void/);
   });
 
   /**

@@ -6,6 +6,7 @@ import { BATON_DIR } from '../config.js';
 import { runProcess } from './spawn.js';
 import { EFFORTS } from './args.js';
 import { displayName } from './catalog.js';
+import { log as structuredLog } from '../infra/log.js';
 
 /**
  * Claude 的「默认」到底是什么模型、什么强度——问 claude 自己，不从配置文件推。
@@ -211,7 +212,7 @@ function mtimeOf(p) {
 export function claudeDefaults({
   probe = probeClaudeDefaults, now = Date.now(), ttlMs = 30 * 60_000, effort = null,
   settingsPath = path.join(os.homedir(), '.claude', 'settings.json'),
-  log = (msg) => console.log(msg),
+  log = (msg) => structuredLog.warn('claude_defaults.probe_escaped', { detail: msg }),
 } = {}) {
   if (probe === probeClaudeDefaults && process.env.BATON_NO_CLI_PROBES === '1') {
     return Promise.resolve(null);

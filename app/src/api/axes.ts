@@ -23,6 +23,8 @@ const MAP: Record<Exclude<TurnStatus, 'running'>, RunAxis> = {
   unconfirmed: 'unconfirmed',
   // 交给了 Codex App 排队：Baton 这边平稳收尾，不报警。说明由结束横幅（TurnEnd）给
   handoff: 'ok',
+  interrupted: 'stopped',
+  detached: 'ok',
 };
 
 /** 多久没有新事件就算「沉默」。20 秒：比一次工具调用长，比一次深度思考短。 */

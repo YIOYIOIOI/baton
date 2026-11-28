@@ -15,20 +15,20 @@ function reply(host, text) {
 
 test('revoking a device during a JSON transfer prevents the pending write', { timeout: 25000 }, async (t) => {
   const host = await startHost(t);
-  const paired = await host.request('/api/pair', { bearer: null, body: { code: await host.codeFor('owner'), want: 'bearer' } });
+  const paired = await host.request('/api/v1/pair', { bearer: null, body: { code: await host.codeFor('owner'), want: 'bearer' } });
   assert.equal(paired.status, 200);
   const { bearer } = await paired.json();
-  const device = await (await host.request('/api/health', { bearer })).json();
+  const device = await (await host.request('/api/v1/health', { bearer })).json();
   assert.ok(device.deviceId);
   const body = JSON.stringify({ message: 'This pending request was revoked' });
-  const req = http.request(host.base + '/api/sessions/' + encodeURIComponent(host.key) + '/send', { method: 'POST',
+  const req = http.request(host.base + '/api/v1/sessions/' + encodeURIComponent(host.key) + '/messages', { method: 'POST',
     headers: { authorization: 'Bearer ' + bearer, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), expect: '100-continue' } });
   t.after(() => req.destroy());
   const response = once(req, 'response');
   const reading = once(req, 'continue');
   req.flushHeaders();
   await reading;
-  const revoke = await host.request('/api/devices/revoke', { body: { deviceId: device.deviceId } });
+  const revoke = await host.request('/api/v1/devices/' + encodeURIComponent(device.deviceId), { method: 'DELETE' });
   assert.equal(revoke.status, 200);
   req.end(body);
   const [denied] = await response;
@@ -39,23 +39,23 @@ test('revoking a device during a JSON transfer prevents the pending write', { ti
 
 test('CLI daemon, device authorization, process execution, and SSE replay', { timeout: 60000 }, async (t) => {
   const host = await startHost(t);
-  const route = '/api/sessions/' + encodeURIComponent(host.key);
-  const paired = await host.request('/api/pair', { bearer: null, body: { code: await host.codeFor('reader'), want: 'bearer' } });
+  const route = '/api/v1/sessions/' + encodeURIComponent(host.key);
+  const paired = await host.request('/api/v1/pair', { bearer: null, body: { code: await host.codeFor('reader'), want: 'bearer' } });
   assert.equal(paired.status, 200);
   const { bearer } = await paired.json();
   assert.ok(bearer);
-  assert.equal((await host.request(route + '/model', { bearer, body: { model: 'default' } })).status, 403);
+  assert.equal((await host.request(route + '/model', { bearer, method: 'PATCH', body: { model: 'default' } })).status, 403);
   const bytes = Buffer.from('测试附件\n', 'utf8');
-  const upload = route + '/upload?name=attachment.txt';
+  const upload = route + '/uploads?name=attachment.txt';
   assert.equal((await host.request(upload, { bearer, body: bytes })).status, 403);
   const saved = await host.request(upload, { body: bytes });
   assert.equal(saved.status, 201);
   const attachment = await saved.json();
-  const downloads = [route + '/upload?name=' + encodeURIComponent(attachment.name),
+  const downloads = [route + '/uploads/' + encodeURIComponent(attachment.name),
     route + '/file?path=' + encodeURIComponent(attachment.relative)];
   for (const url of downloads) {
-    // The Windows file verifier has its own 10 s deadline. Let its HTTP response reach the test.
-    const file = await host.request(url, { bearer, signal: AbortSignal.timeout(15000) });
+    // The Windows file verifier allows up to 20 s on cold pwsh+Add-Type startup. Let its HTTP response reach the test.
+    const file = await host.request(url, { bearer, signal: AbortSignal.timeout(25000) });
     assert.equal(file.status, 200, `GET ${url.split('?')[0]} returned HTTP ${file.status}`);
     assert.match(file.headers.get('cache-control'), /no-store/);
     assert.deepEqual(Buffer.from(await file.arrayBuffer()), bytes);
@@ -63,59 +63,82 @@ test('CLI daemon, device authorization, process execution, and SSE replay', { ti
   const page = await (await host.request(route + '/events', { bearer })).json();
   assert.equal(page.events[0].text, host.greeting);
   assert.equal(page.endOffset, fs.statSync(host.transcript).size);
+  assert.ok(page.cursor?.fileId);
+  assert.equal(page.cursor.offset, page.endOffset);
 
-  // Finish one record, then leave its successor only partly written when the client subscribes.
+  // Finish one record, then leave its successor only partly written for ?after= forward catchup.
   const second = reply(host, 'second complete record');
   const first = reply(host, 'replay after snapshot') + '\n';
   fs.appendFileSync(host.transcript, first + second.slice(0, 12));
-  const deadline = AbortSignal.timeout(8000);
-  const stream = await host.request(route + '/stream?from=' + page.endOffset, { bearer, signal: deadline });
+  const after1 = await (await host.request(route + '/events?after=' + encodeURIComponent(`${page.cursor.fileId}:${page.cursor.offset}`), { bearer })).json();
+  assert.deepEqual(after1.events.map((e) => e.text), ['replay after snapshot']);
+  assert.equal(after1.cursor.offset, page.endOffset + Buffer.byteLength(first));
+  fs.appendFileSync(host.transcript, second.slice(12) + '\n');
+  const after2 = await (await host.request(route + '/events?after=' + encodeURIComponent(`${after1.cursor.fileId}:${after1.cursor.offset}`), { bearer })).json();
+  assert.deepEqual(after2.events.map((e) => e.text), ['second complete record']);
+  assert.equal(after2.cursor.offset, fs.statSync(host.transcript).size);
+
+  // Now subscribe via SSE v1 and verify snapshot + partial-line-safe live transcript.events.
+  const deadline = AbortSignal.timeout(10000);
+  const stream = await host.request(route + '/stream', { bearer, signal: deadline });
   assert.equal(stream.status, 200);
   const reader = stream.body.getReader();
   const decoder = new TextDecoder();
   let data = '';
-  async function nextOffsets() {
+  async function nextEvent(wanted) {
     for (;;) {
       let end;
       while ((end = data.indexOf('\n\n')) >= 0) {
         const frame = data.slice(0, end);
         data = data.slice(end + 2);
-        if (!frame.includes('event: events')) continue;
+        if (!frame.includes('event: ' + wanted)) continue;
         const body = JSON.parse(frame.split('\n').find((line) => line.startsWith('data: ')).slice(6));
-        return { id: Number(/^id: (\d+)/m.exec(frame)?.[1]), texts: body.events.map((e) => e.text) };
+        const id = /^id: ([^\r\n]+)/m.exec(frame)?.[1] ?? null;
+        return { id, body };
       }
-      const chunk = await reader.read().catch((cause) => { throw new Error('Reading the SSE replay frame failed', { cause }); });
+      const chunk = await reader.read().catch((cause) => { throw new Error('Reading the SSE v1 frame failed', { cause }); });
       assert.equal(chunk.done, false, 'SSE closed before the expected record');
       data += decoder.decode(chunk.value, { stream: true });
     }
   }
   try {
-    assert.deepEqual(await nextOffsets(), { id: page.endOffset + Buffer.byteLength(first), texts: ['replay after snapshot'] });
-    fs.appendFileSync(host.transcript, second.slice(12) + '\n');
-    assert.deepEqual(await nextOffsets(), { id: fs.statSync(host.transcript).size, texts: ['second complete record'] });
+    const snap = await nextEvent('snapshot');
+    assert.equal(snap.body.v, 1);
+    const fourth = reply(host, 'fourth live record');
+    const third = reply(host, 'third live record') + '\n';
+    const baseOffset = fs.statSync(host.transcript).size;
+    fs.appendFileSync(host.transcript, third + fourth.slice(0, 12));
+    const ev1 = await nextEvent('transcript.events');
+    assert.match(ev1.id, /^[A-Za-z0-9_-]+\.\d+$/);
+    assert.deepEqual(ev1.body.events.map((e) => e.text), ['third live record']);
+    assert.equal(ev1.body.cursor.offset, baseOffset + Buffer.byteLength(third));
+    fs.appendFileSync(host.transcript, fourth.slice(12) + '\n');
+    const ev2 = await nextEvent('transcript.events');
+    assert.deepEqual(ev2.body.events.map((e) => e.text), ['fourth live record']);
+    assert.equal(ev2.body.cursor.offset, fs.statSync(host.transcript).size);
   } finally {
     await reader.cancel();
   }
 
   // A real child process reads the sent message and writes a transcript on disk.
   const body = { message: 'Execute this fixture once', requestId: crypto.randomUUID() };
-  const accepted = await host.request(route + '/send', { body });
+  const accepted = await host.request(route + '/messages', { body });
   assert.equal(accepted.status, 202);
   const turn = await accepted.json();
   assert.ok(turn.turnId);
   await eventually(async () => (await (await host.request(route + '/state')).json()).latestTurn?.status === 'ok',
     15000, 'fixture runner completion');
-  const retry = await host.request(route + '/send', { body });
+  const retry = await host.request(route + '/messages', { body });
   assert.equal(retry.status, 202);
   assert.equal((await retry.json()).turnId, turn.turnId);
   const records = fs.readFileSync(host.transcript, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
   assert.equal(records.filter((row) => row.message?.content === body.message).length, 1);
-  const devices = await (await host.request('/api/devices', { bearer })).json();
+  const devices = await (await host.request('/api/v1/devices', { bearer })).json();
   const device = devices.devices.find((d) => d.current);
   assert.ok(device);
-  const health = await (await host.request('/api/health', { bearer })).json();
+  const health = await (await host.request('/api/v1/health', { bearer })).json();
   assert.equal(health.deviceId, device.id);
-  assert.equal((await host.request('/api/devices/revoke', { body: { deviceId: device.id } })).status, 200);
+  assert.equal((await host.request('/api/v1/devices/' + encodeURIComponent(device.id), { method: 'DELETE' })).status, 200);
   assert.equal((await host.request(route + '/events', { bearer })).status, 401);
   assert.equal((await host.request(downloads[0], { bearer })).status, 401);
 });

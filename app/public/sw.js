@@ -1,16 +1,14 @@
 /**
- * Baton 的 service worker。
+ * Baton service worker (v0.3).
  *
- * 两件事：
- *   1. 被推醒后显示通知（推送不带载荷，内容自己来取）
- *   2. 点通知时把那个会话打开——已经开着就聚焦，不要再开一个
- *
- * **不做离线缓存。** 会话内容是实时的，缓存一份旧的给用户看，就是这个项目
- * 最该消灭的那种说谎。离线时正确的表现是界面明说「你离线了」，
- * 而那已经由传输轴负责了。
+ * Responsibilities:
+ *   1. Wake on push and fetch latest turn metadata from `/api/v1/push/latest`
+ *   2. Focus or open the relevant session on notification click
+ *   3. Clean up any legacy pre-v0.3 caches on activation while preserving push grant cache
  */
 
-const VERSION = 'baton-sw-2';
+const VERSION = 'baton-sw-3';
+const CACHE_PREFIX = 'baton-v0.3';
 const PUSH_CACHE = 'baton-push-access-v1';
 const PUSH_KEY = '/.baton/push-access';
 let blockedEpoch = null;
@@ -23,7 +21,21 @@ async function pushAccess() {
 }
 
 self.addEventListener('install', () => self.skipWaiting());
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (e) => {
+  e.waitUntil((async () => {
+    try {
+      const names = await caches.keys();
+      await Promise.all(
+        names
+          .filter((name) => name !== PUSH_CACHE && !name.startsWith(CACHE_PREFIX))
+          .map((name) => caches.delete(name)),
+      );
+    } catch {
+      // Ignore cache cleanup errors on restricted environments
+    }
+    await self.clients.claim();
+  })());
+});
 
 const STATUS_TEXT = {
   ok: '跑完了',
@@ -33,8 +45,6 @@ const STATUS_TEXT = {
 };
 
 self.addEventListener('push', (event) => {
-  // iOS 的规矩：收到推送**必须**显示一条通知，否则会被收回推送权限。
-  // 所以这里不管取没取到内容，最后一定 showNotification。
   event.waitUntil((async () => {
     let title = 'Baton';
     let body = '那台电脑上有动静了';
@@ -42,8 +52,7 @@ self.addEventListener('push', (event) => {
     const epoch = await pushAccess();
 
     try {
-      // 同源，浏览器会自动带上配对 cookie
-      const res = epoch && await fetch('/api/push/latest', { credentials: 'same-origin', cache: 'no-store' });
+      const res = epoch && await fetch('/api/v1/push/latest', { credentials: 'same-origin', cache: 'no-store' });
       if (res?.ok) {
         const latest = await res.json();
         if (latest?.title && epoch === await pushAccess()) {
@@ -53,16 +62,13 @@ self.addEventListener('push', (event) => {
         }
       }
     } catch {
-      // 取不到就用兜底文案。宁可说得笼统，也不能不显示——
-      // 不显示的代价是整个推送权限被系统收回。
+      // Fallback notification text so iOS Web Push never revokes permission
     }
 
     await self.registration.showNotification(title, {
       body,
       icon: '/pwa-192.png',
       badge: '/pwa-192.png',
-      // 同一个 tag 的通知会互相替换：连着跑完三轮，通知栏里应该只留最新那条，
-      // 而不是堆三条
       tag: 'baton-turn',
       renotify: true,
       data,
@@ -77,7 +83,6 @@ self.addEventListener('notificationclick', (event) => {
     const key = grant && grant === event.notification.data?.epoch && event.notification.data.key;
     const target = key ? `/session/${encodeURIComponent(key)}` : '/';
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    // 已经开着就聚焦并导航过去——再开一个窗口，用户会有两份同样的界面
     for (const w of wins) {
       if (new URL(w.url).origin === self.location.origin) {
         await w.focus();
@@ -89,27 +94,26 @@ self.addEventListener('notificationclick', (event) => {
   })());
 });
 
-// 订阅被推送服务换掉时（浏览器有时会主动轮换）重新报备，否则推送会静默失效
 self.addEventListener('pushsubscriptionchange', (event) => {
   event.waitUntil((async () => {
     try {
       const epoch = await pushAccess();
       if (!epoch) return;
-      const key = await (await fetch('/api/push/key', { credentials: 'same-origin' })).json();
+      const key = await (await fetch('/api/v1/push/key', { credentials: 'same-origin' })).json();
       if (epoch !== await pushAccess()) return;
       const sub = await self.registration.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: key.publicKey,
       });
       if (epoch !== await pushAccess()) return;
-      await fetch('/api/push/subscribe', {
+      await fetch('/api/v1/push/subscribe', {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ endpoint: sub.endpoint }),
       });
     } catch {
-      // 换订阅失败只能等用户下次打开 app 时再订一次
+      // Retry next time the app opens
     }
   })());
 });

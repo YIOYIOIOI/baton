@@ -1,6 +1,6 @@
 {
   "name": "baton",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Continue local Claude Code, Codex, and Gemini Antigravity sessions from any browser or phone. No cloud relay or database server required.",
   "license": "MIT",
   "repository": {
@@ -12,6 +12,9 @@
     "url": "https://github.com/YIOYIOIOI/baton/issues"
   },
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "bin": {
     "baton": "./src/cli.js"
   },
@@ -43,9 +46,10 @@
     "start": "node src/cli.js",
     "doctor": "node src/cli.js doctor",
     "pair": "node scripts/pair.mjs",
-    "revoke-legacy": "node scripts/revoke-legacy.mjs",
     "setup": "npm ci && npm --prefix web ci && npm --prefix app ci && npm run build",
     "build": "npm run web:build && npm run build:web",
+    "protocol:gen": "node scripts/gen-protocol.mjs",
+    "protocol:check": "node scripts/gen-protocol.mjs --check",
     "app:web": "npm --prefix app run web",
     "app:start": "npm --prefix app run start",
     "app:tunnel": "npm --prefix app run start -- --tunnel",
@@ -53,12 +57,13 @@
     "build:web": "npm --prefix app run build:web",
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build",
-    "lint": "oxlint --deny-warnings src test scripts",
-    "typecheck": "tsc -p tsconfig.json",
-    "autostart": "node scripts/install-autostart.mjs",
+    "desktop:build": "node scripts/build-desktop.mjs",
+    "lint": "oxlint --deny-warnings src packages test scripts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.strict.json",
+    "service": "node src/cli.js service",
     "oss:check": "node scripts/verify-oss-clean.mjs",
     "oss:prepare": "node scripts/publish-oss.mjs --prepare",
-    "check": "npm run lint && npm run typecheck && npm test"
+    "check": "npm run lint && npm run typecheck && npm run protocol:check && npm test"
   },
   "devDependencies": {
     "@types/node": "24.19.0",

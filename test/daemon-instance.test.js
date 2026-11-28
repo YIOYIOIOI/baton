@@ -7,6 +7,7 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { tmpDir } from './helpers.js';
 import { startTurn, listTurns, reconcileRunning, ownedProcessAlive } from '../src/runtime/turns.js';
+import { getStoreRepos } from '../src/infra/store/repos.js';
 import { sendMessage } from '../src/http/handlers/turns.js';
 import { runProcess } from '../src/agent/spawn.js';
 import { pidAlive } from '../src/runtime/live.js';
@@ -90,10 +91,9 @@ test('restart keeps recovered process and desktop ownership until each execution
   const dir = tmpDir();
   const processTurn = startTurn({ key: 'claude:recover', turnId: 'owned', agent: 'claude' }, { dir });
   const bridgeTurn = startTurn({ key: 'antigravity:recover', turnId: 'external', agent: 'antigravity' }, { dir });
-  for (const [turn, fields] of [[processTurn, { childPid: 6789 }], [bridgeTurn, { canStop: false }]]) {
-    const file = path.join(dir, 'runs', encodeURIComponent(turn.key), `${turn.turnId}.json`);
-    fs.writeFileSync(file, JSON.stringify({ ...turn, ownerId: 'previous', ...fields }));
-  }
+  const { db } = getStoreRepos(dir);
+  db.prepare('UPDATE turns SET owner_epoch = ?, pid = ? WHERE id = ?').run('previous', 6789, processTurn.turnId);
+  db.prepare('UPDATE turns SET owner_epoch = ?, can_stop = 0 WHERE id = ?').run('previous', bridgeTurn.turnId);
   assert.deepEqual(reconcileRunning({ dir, alive: () => true, inspectMonitor: () => null }), []);
   assert.deepEqual(reconcileRunning({ dir, alive: () => false, inspectMonitor: () => ({ status: 'ok', eventCount: 1 }) }).map((r) => r.status).sort(), ['failed', 'ok']);
 });

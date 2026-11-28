@@ -5,6 +5,7 @@ import { pickNetworkAddresses, formatHttpUrl } from '../../lan.js';
 import { isSecureRequest } from '../auth.js';
 import { errorBody } from '../errors.js';
 import { appendAuditEvent } from '../../audit.js';
+import { readActiveTunnelState } from '../../tunnel.js';
 
 function isOwner(principal) {
   return (principal?.roots ?? null) === null && principal?.id === OWNER_ID;
@@ -12,7 +13,8 @@ function isOwner(principal) {
 
 const VALID_HOST_HDR = /^(\[[0-9a-f:.]+\]|[a-z0-9.-]+)(:\d+)?$/i;
 
-function requestOrigin(req, config, interfaces = os.networkInterfaces()) {
+function requestOrigin(req, config, interfaces = os.networkInterfaces(), activeTunnelUrl = null) {
+  if (activeTunnelUrl) return String(activeTunnelUrl).replace(/\/+$/, '');
   if (config?.publicUrl) return String(config.publicUrl).replace(/\/+$/, '');
   const host = String(req?.headers?.host ?? '').trim();
   const isLocalHost = !host || /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host);
@@ -63,7 +65,9 @@ export function revokeDevice({ auth, principal, body, deviceId = null, audit = a
 }
 
 /** Owner-only endpoint returning a one-time pairing code + scannable QR SVG for browser-based pairing. */
-export function mintPairQr({ auth, principal, config, req, body, interfaces = os.networkInterfaces() }) {
+export function mintPairQr({
+  auth, principal, config, req, body, interfaces = os.networkInterfaces(), readTunnel = readActiveTunnelState,
+}) {
   if (!isOwner(principal)) {
     return {
       status: 403,
@@ -81,13 +85,16 @@ export function mintPairQr({ auth, principal, config, req, body, interfaces = os
     };
   }
   const code = auth.newPairingCode(want);
-  const origin = requestOrigin(req, config, interfaces);
+  const activeTunnel = readTunnel();
+  const origin = requestOrigin(req, config, interfaces, activeTunnel?.url ?? null);
   const pairUrl = origin ? `${origin}/pair?c=${code}` : null;
   // QR v10 byte capacity is 213 bytes; fall back to raw pairing code if URL exceeds limit
   const qrPayload = pairUrl && Buffer.byteLength(pairUrl, 'utf8') <= 213 ? pairUrl : code;
   const svg = toSvg(encode(qrPayload), { quiet: 4, scale: 8 });
   const network = {
-    publicUrl: config?.publicUrl ?? null,
+    publicUrl: activeTunnel?.url ?? config?.publicUrl ?? null,
+    configuredPublicUrl: config?.publicUrl ?? null,
+    quickTunnelUrl: activeTunnel?.url ?? null,
     ...pickNetworkAddresses(interfaces),
   };
   return {

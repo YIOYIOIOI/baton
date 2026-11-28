@@ -72,9 +72,14 @@ function modelLabel(m: ModelOption): string {
   return m.name || m.id;
 }
 
-/** 1000000 → 1M。整数 token 数没人读得出量级。 */
+/** 1000000 / 1048576 → 1M。整数 token 数没人读得出量级。 */
 function ctxLabel(n: number): string {
-  return n >= 1_000_000 ? `${n / 1_000_000}M` : `${Math.round(n / 1000)}K`;
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    if (Math.abs(m - Math.round(m)) < 0.06) return `${Math.round(m)}M`;
+    return `${Number(m.toFixed(1))}M`;
+  }
+  return `${Math.round(n / 1000)}K`;
 }
 
 /**
@@ -138,9 +143,15 @@ export function SessionConfig(props: Props) {
     if (sessionKey && state) stateMemo.set(sessionKey, state);
   }, [sessionKey, state]);
 
-  // 当前值的来源随模式而变，后面所有逻辑只认这两个变量
-  const model = props.mode === 'session' ? state?.model ?? null : props.model;
-  const effort = props.mode === 'session' ? state?.effort ?? null : props.effort;
+  // 当前值的来源随模式而变：
+  // - 新建会话（draft）：默认用 agent 自己的默认（null）
+  // - 已有会话（session）：若用户未在 Baton 中显式覆盖，自动选中该会话在 agent 中上一次实际使用的模型与强度
+  const model = props.mode === 'session'
+    ? (state ? (state.modelExplicit ? state.model : (state.model ?? state.detectedModel ?? null)) : null)
+    : props.model;
+  const effort = props.mode === 'session'
+    ? (state ? (state.effortExplicit ? state.effort : (state.effort ?? state.detectedEffort ?? null)) : null)
+    : props.effort;
 
   const chosen = models?.find((m) => m.id === model) ?? null;
   // 强度只看**所选模型**支持哪几档。没选模型时看不出来，退回列表里第一个有强度的
@@ -206,8 +217,8 @@ export function SessionConfig(props: Props) {
       return;
     }
     run(async () => {
-      const r = await api.setModel(props.sessionKey, id);
-      setState((p) => (p ? { ...p, model: r.model } : p));
+      const r = await api.setModel(props.sessionKey, id, true);
+      setState((p) => (p ? { ...p, model: r.model, modelExplicit: true } : p));
       // 正在跑的那一轮用的是老模型——后端明说了，别让人以为当前回答来自新模型
       if (r.note) setNote(r.note);
     });
@@ -219,8 +230,8 @@ export function SessionConfig(props: Props) {
       return;
     }
     run(async () => {
-      const r = await api.setEffort(props.sessionKey, e);
-      setState((p) => (p ? { ...p, effort: r.effort } : p));
+      const r = await api.setEffort(props.sessionKey, e, true);
+      setState((p) => (p ? { ...p, effort: r.effort, effortExplicit: true } : p));
       if (running) setNote('当前这轮仍用原强度，下一条消息起生效。');
     });
   };

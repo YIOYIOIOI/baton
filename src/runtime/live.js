@@ -71,11 +71,17 @@ export function liveStates(opts = {}) {
   }
   for (const name of names) {
     if (!name.endsWith('.json')) continue;
+    const file = path.join(dir, name);
     let raw;
     try {
-      raw = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {
-      continue; // 写到一半的、坏的，跳过
+      try {
+        // Windows 上 CLI 非原子覆写进程状态文件时可能瞬间读到半截内容，立刻复读一次
+        raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        continue; // 写到一半的、坏的，跳过
+      }
     }
     const state = raw?.status === 'busy' ? 'busy' : raw?.status === 'waiting' ? 'waiting' : null;
     if (!state) continue;

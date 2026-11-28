@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { BATON_DIR } from './config.js';
+import { getAdapter, agentIds as registeredAgentIds } from './adapters/registry.js';
 
 /**
  * 权限档位，**按 agent 分开**。
@@ -178,15 +179,26 @@ const PERMS = {
 
 export const AGENTS = Object.keys(PERMS);
 
+function tableFor(agent) {
+  const adapter = getAdapter(agent);
+  if (adapter?.permissions) return adapter.permissions;
+  return PERMS[agent] ?? [];
+}
+
+function allAgentIds() {
+  const fromReg = registeredAgentIds();
+  return fromReg.length > 0 ? fromReg : AGENTS;
+}
+
 /** 某个 agent 的全部档位。给 API 用，`flags` 不外传——那是服务端的实现细节。 */
 export function listModes(agent) {
-  return (PERMS[agent] ?? []).map(({ id, label, body, danger, needsSandbox }) => ({
+  return tableFor(agent).map(({ id, label, body, danger, needsSandbox }) => ({
     id, label, body, danger: !!danger, needsSandbox: !!needsSandbox,
   }));
 }
 
 export function isMode(agent, v) {
-  return typeof v === 'string' && (PERMS[agent] ?? []).some((m) => m.id === v);
+  return typeof v === 'string' && tableFor(agent).some((m) => m.id === v);
 }
 
 function readFile(dir) {
@@ -211,11 +223,11 @@ export function getMode(agent, { dir = BATON_DIR } = {}) {
   return isMode(agent, raw) ? raw : 'default';
 }
 
-/** 两边当前的档位，一次读盘。API 要同时返回两边时用它。 */
+/** 所有已注册 agent 当前的档位，一次读盘。API 要同时返回时用它。 */
 export function getModes({ dir = BATON_DIR } = {}) {
   const v = readFile(dir).permissionMode;
   const out = {};
-  for (const agent of AGENTS) {
+  for (const agent of allAgentIds()) {
     const raw = typeof v === 'string' ? v : v?.[agent];
     out[agent] = isMode(agent, raw) ? raw : 'default';
   }
@@ -234,9 +246,9 @@ export function setMode(agent, mode, { dir = BATON_DIR, rename = fs.renameSync }
   }
   const file = path.join(dir, 'config.json');
   const current = readFile(dir);
-  // 旧的标量要先摊开成两边，否则改了 claude 会把 codex 的档位一起丢掉
+  // 旧的标量要先摊开，否则改了一个 agent 会把其他的档位一起丢掉
   const before = typeof current.permissionMode === 'string'
-    ? Object.fromEntries(AGENTS.map((a) => [a, isMode(a, current.permissionMode) ? current.permissionMode : 'default']))
+    ? Object.fromEntries(allAgentIds().map((a) => [a, isMode(a, current.permissionMode) ? current.permissionMode : 'default']))
     : { ...current.permissionMode };
 
   fs.mkdirSync(dir, { recursive: true });
@@ -251,12 +263,12 @@ export function setMode(agent, mode, { dir = BATON_DIR, rename = fs.renameSync }
 
 /** 某一档在某个 agent 上要追加的参数。表里没有就退回该 agent 的 default。 */
 export function modeFlags(agent, mode) {
-  const table = PERMS[agent] ?? [];
+  const table = tableFor(agent);
   const hit = table.find((m) => m.id === mode) ?? table.find((m) => m.id === 'default');
   return hit?.flags ?? [];
 }
 
 /** 这一档要不要沙箱。服务端据此决定它在这台机器上是否可选。 */
 export function needsSandbox(agent, mode) {
-  return !!(PERMS[agent] ?? []).find((m) => m.id === mode)?.needsSandbox;
+  return !!tableFor(agent).find((m) => m.id === mode)?.needsSandbox;
 }

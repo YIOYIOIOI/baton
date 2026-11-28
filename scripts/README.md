@@ -9,15 +9,16 @@ Helper scripts for pairing, autostart installation, daemon supervision, and OSS 
 | Script | Purpose | Usage |
 |---|---|---|
 | `pair.mjs` | Mint a 12-character one-time pairing code & SVG QR | `npm run pair` (`npm run pair -- --for <principal-id>`) |
-| `revoke-legacy.mjs` | Revoke pre-device legacy shared credentials | `npm run revoke-legacy` |
 
 ## Daemon & Autostart
 
 | Script | Purpose | Usage |
 |---|---|---|
-| `install-autostart.mjs` | Install/uninstall OS startup service (`launchd` on macOS, `systemd --user` on Linux, Startup script on Windows) | `npm run autostart` (`--dry-run`, `--uninstall`) |
-| `start-daemon.ps1` | Windows Startup runner that inherits user-level environment credentials and restarts the daemon on exit | Invoked by the Startup shortcut (`pwsh -NoProfile -File scripts\start-daemon.ps1`) |
-| `watchdog.ps1` | Monitor daemon port, `/api/health`, and optional Cloudflare Tunnel process | `pwsh -NoProfile -File scripts\watchdog.ps1 -Check` |
+| `install-autostart.mjs` | Install/uninstall OS startup service (`launchd` on macOS, `systemd --user` on Linux, windowless Startup script on Windows) | `baton service install` / `node scripts/install-autostart.mjs` (`--dry-run`, `--uninstall`) |
+| `launch-hidden.vbs` | GUI-subsystem windowless launcher for PowerShell 7 (`pwsh.exe`) on Windows (zero terminal window) | Invoked by Task Scheduler `BatonDaemon` or Startup `Baton.cmd` |
+| `build-desktop.mjs` | Compile Windows native WebView2 executables (`dist/desktop/Baton-Portable.exe` & `Baton-Setup.exe`) | `npm run desktop:build` |
+| `start-daemon.ps1` | Unified Windows headless supervisor: inherits user-level env credentials, restarts `node` on exit, and runs integrated 30s `/api/v1/health` hang detection | `pwsh -NoProfile -File scripts\start-daemon.ps1` (`-Check`, `-DryRun`) |
+| `watchdog.ps1` | Deprecated compatibility shim delegating `-Check` to `start-daemon.ps1 -Check` | `pwsh -NoProfile -File scripts\watchdog.ps1 -Check` |
 
 On Windows, Baton checks for the installed Codex desktop CLI before opening the model menu or starting a turn. If the desktop app is absent, it runs `codex` from `PATH`. The Startup runner rereads the current user's and machine's Codex provider variables for each launch; manual launches keep their shell environment. After changing account, API configuration, or desktop version, reopen the model menu. Select **Default** to follow the configured model on future turns. Baton does not install updates, change a pinned model, or replay a failed turn.
 

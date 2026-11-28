@@ -110,15 +110,13 @@ export function isAbsoluteSessionCwd(cwd, platform = process.platform) {
 
 /**
  * Whether this session can be resumed in an interactive local CLI terminal.
- * Claude Code, Codex, and Antigravity CLI (`agy`) support direct terminal resume;
- * Antigravity Desktop / IDE sessions are managed by the GUI app rather than `agy`.
+ * Supports Claude Code (`claude`), Codex (`codex`), and Antigravity (`agy`, passing
+ * `--app_data_dir=<product>` for Desktop / IDE conversation stores).
  */
 export function supportsLocalTerminal(member, platform = process.platform) {
   if (!member || !isAbsoluteSessionCwd(member.cwd, platform)) return false;
   if (typeof member.providerId !== 'string' || !UUID.test(member.providerId)) return false;
-  if (member.agent === 'claude' || member.agent === 'codex') return true;
-  if (member.agent === 'antigravity') return detectAntigravityProduct(member) === 'antigravity-cli';
-  return false;
+  return member.agent === 'claude' || member.agent === 'codex' || member.agent === 'antigravity';
 }
 
 function appliedInteractiveEffort(agent, effort, model) {
@@ -185,15 +183,10 @@ export function buildInteractiveAgentCommand(member, { permissionMode = 'default
     return { cli: 'codex', args, sessionId, model: safeModel, effort: appliedEffort };
   }
   if (member.agent === 'antigravity') {
-    if (detectAntigravityProduct(member) !== 'antigravity-cli') {
-      throw new TerminalLaunchError(
-        'unsupported_terminal_session',
-        '该 Antigravity 会话属于桌面端或 IDE，agy 命令行暂不支持在终端中直接恢复它。',
-        '请在 Antigravity 桌面端或 IDE 中打开该会话；由 agy CLI 创建的会话支持直接打开本地终端。',
-        400,
-      );
-    }
-    const args = ['--conversation', sessionId];
+    const product = detectAntigravityProduct(member);
+    const args = product === 'antigravity-cli'
+      ? ['--conversation', sessionId]
+      : [`--app_data_dir=${product}`, '--conversation', sessionId];
     if (safeModel) args.push('--model', safeModel);
     args.push(...modeFlags('antigravity', permissionMode));
     args.push(...effortArgs);
@@ -202,7 +195,7 @@ export function buildInteractiveAgentCommand(member, { permissionMode = 'default
   throw new TerminalLaunchError(
     'unsupported_terminal_session',
     `暂不支持为 ${String(member.agent ?? '未知')} 会话打开本地终端。`,
-    '目前支持 Claude Code、Codex 与 Antigravity CLI 会话。',
+    '目前支持 Claude Code、Codex 与 Antigravity 会话。',
     400,
   );
 }

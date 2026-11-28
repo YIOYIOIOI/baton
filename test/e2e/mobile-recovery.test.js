@@ -39,7 +39,7 @@ test('mobile PWA restores the original send after reload and requires a new deci
       } else await browser.command('Fetch.continueRequest', { requestId: event.requestId });
     };
     browser.onProtocol('Fetch.requestPaused', (event) => { void intercept(event).catch((e) => { networkError = e; }); });
-    await browser.command('Fetch.enable', { patterns: [{ urlPattern: host.base + '/api/sessions/*/send', requestStage: 'Response' }] });
+    await browser.command('Fetch.enable', { patterns: [{ urlPattern: host.base + '/api/v1/sessions/*/messages', requestStage: 'Response' }] });
     const text = (value) => browser.evaluate(`(() => {
       const field = document.querySelector('textarea');
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
@@ -125,7 +125,7 @@ test('fast acceptance cannot revive the submitted draft or erase new typing afte
       const resume=()=>browser.command('Fetch.continueRequest',{requestId:event.requestId});
       if(pause){ pause=false; held=resume; } else void resume().catch((e)=>{failure=e;});
     });
-    await browser.command('Fetch.enable', {patterns:[{urlPattern:host.base + '/api/sessions/*/send',requestStage:'Response'}]});
+    await browser.command('Fetch.enable', {patterns:[{urlPattern:host.base + '/api/v1/sessions/*/messages',requestStage:'Response'}]});
     const first='fixture already saved draft';
     await typeText(first);
     await eventually(async () => await stored() === first);
@@ -171,7 +171,7 @@ test('mobile PWA recovers cold-start access and retries only the previously subm
   const host = await startHost(t);
   await t.test('real file input and attachment chips after a draft write failure', async (sub) => {
     const browser = await openPairedMobileBrowser(sub, host);
-    const api = '/api/sessions/' + encodeURIComponent(host.key);
+    const api = '/api/v1/sessions/' + encodeURIComponent(host.key);
     const uploadRequests = [];
     const sendRequests = [];
     const uploads = [];
@@ -180,15 +180,15 @@ test('mobile PWA recovers cold-start access and retries only the previously subm
     browser.onProtocol('Network.requestWillBeSent', ({ request }) => {
       const url = new URL(request.url);
       if (url.origin !== host.base) return;
-      if (url.pathname === api + '/upload') uploadRequests.push(url.searchParams.get('name'));
-      if (url.pathname === api + '/send') sendRequests.push(request.method);
+      if (url.pathname === api + '/uploads') uploadRequests.push(url.searchParams.get('name'));
+      if (url.pathname === api + '/messages') sendRequests.push(request.method);
     });
     browser.onProtocol('Network.responseReceived', ({ response }) => {
       const url = new URL(response.url);
       if (url.origin !== host.base) return;
       if (url.pathname === api + '/state' && response.status === 200) receivedState = true;
-      if (url.pathname === api + '/upload') uploads.push([url.searchParams.get('name'), response.status]);
-      if (url.pathname === api + '/send') sends.push(response.status);
+      if (url.pathname === api + '/uploads') uploads.push([url.searchParams.get('name'), response.status]);
+      if (url.pathname === api + '/messages') sends.push(response.status);
     });
     const hasChip = (name) => browser.evaluate('!!document.querySelector(' + JSON.stringify('[aria-label="不带上 ' + name + '"]') + ')');
     const upload = async (name) => {
@@ -212,7 +212,7 @@ test('mobile PWA recovers cold-start access and retries only the previously subm
           .then(() => { failedHealth++; }, (error) => { interceptionError = error; });
       } else heldHealth++;
     });
-    await browser.command('Fetch.enable', { patterns: [{ urlPattern: host.base + '/api/health*', requestStage: 'Request' }] });
+    await browser.command('Fetch.enable', { patterns: [{ urlPattern: host.base + '/api/v1/health*', requestStage: 'Request' }] });
     let documentStart;
     try {
       await browser.navigate(host.base + '/session/' + encodeURIComponent(host.key));
