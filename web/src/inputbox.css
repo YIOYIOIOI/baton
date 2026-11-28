@@ -56,18 +56,29 @@
   box-shadow: var(--lift-2), 0 0 0 4px color-mix(in srgb, var(--ring) 10%, transparent);
 }
 
-.input {
+.composer-field {
   flex: 1;
   min-width: 0;
+  min-height: 34px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  padding: 1px 0 1px 2px;
+}
+
+.input {
+  flex: 1 1 120px;
+  min-width: 120px;
   /* 高度由 JS 按内容算（见 InputBox），这里只定上限 */
   max-height: 200px;
-  padding: 8px 0 8px 4px;
+  padding: 6px 0 6px 2px;
   border: 0;
   background: transparent;
   color: var(--tx-primary);
   font-family: inherit;
-  font-size: 15px;
-  line-height: 1.55;
+  font-size: 14px;
+  line-height: 1.5;
   resize: none;
   caret-color: var(--accent);
 }

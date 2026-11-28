@@ -417,7 +417,7 @@ export function parseAntigravityModels(stdout) {
 }
 
 export function probeAntigravityViaAcp({
-  agyBin, product = 'antigravity', cwd = process.cwd(), env = process.env, timeoutMs = 12_000,
+  agyBin, product = 'antigravity', cwd = process.cwd(), env = process.env, timeoutMs = 25_000,
   spawnFn = spawn, maxLineBytes = MAX_LINE_BYTES,
 }) {
   return new Promise((resolve) => {
@@ -497,11 +497,12 @@ async function defaultAntigravityFetch({ env = process.env } = {}) {
   return null;
 }
 
-/** 读并缓存 Antigravity 权威模型目录（10 分钟 TTL；拿不到时返回 null，不影响界面退回默认档）。 */
+/** 读并缓存 Antigravity 权威模型目录（10 分钟 TTL；若降级回 agy models 缺默认模型则缩短缓存至 30 秒重试）。 */
 export async function antigravityCatalog({
   now = Date.now(), run = defaultAntigravityFetch, ttlMs = TTL_MS, force = false,
 } = {}) {
-  if (!force && agCache && now - agCache.at < ttlMs) return agCache.value;
+  const effectiveTtl = agCache?.value?.defaultModel ? ttlMs : Math.min(ttlMs, 30_000);
+  if (!force && agCache && now - agCache.at < effectiveTtl) return agCache.value;
   if (agProbing) return agProbing;
 
   agProbing = (async () => {

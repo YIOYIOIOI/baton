@@ -1,23 +1,10 @@
+@import '@baton/tokens/tokens.css';
+
 /*
  * 设计 token。
  *
- * **这是网页端自己的一套，2026-09-28 起不再是 App 的快照。** 浏览器端与 iOS 端
- * 刻意不共享 token 文件——理由见 docs/superpowers/specs/2026-09-14-baton-desktop-web-design.md §2。
- * 这一版的来历与每条取舍见 docs/superpowers/specs/2026-09-28-web-visual-pass-design.md。
- *
- * 品牌的三样东西原样保留，一个值都没动：
- *   墨   #22211F   logo 里那只手的颜色
- *   球   #2455FF   整个产品唯一的高饱和色
- *   白   #FFFFFF   页底。owner 在 App 端点名把暖米白换成了纯白，这边跟着
- *
- * 新加的是**材质的层次**：
- *
- *   台面 frame    侧栏直接画在这上面
- *   纸   page     会话、新建、设置——人读东西的地方，一张浮在台面上的白纸
- *   凹槽 sunken   纸上压下去的那一层：代码块、展开的工具、输入框里的按钮底
- *
- * 旧 token 名全部保留（--bg-page 仍然是「纸」）：几十处样式靠它们，
- * 换名字就等于又动了布局。
+ * 颜色、布局断点、圆角与基础动效源自统一真源 `@baton/tokens`；
+ * 下方保留桌面端特有材质（用户墨色气泡、三档投影、弹簧曲线、字族与滚动条）。
  */
 
 :root {

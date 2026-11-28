@@ -72,9 +72,11 @@ test('含特殊字符的 key 能正确往返（key 是 base64url + 冒号）', (
 
 test('坏行跳过，不卡住整条队列', () => {
   const dir = tmpDir();
-  enqueue({ key: 'k', text: '好的' }, { dir });
-  fs.appendFileSync(path.join(dir, 'queue', `${encodeURIComponent('k')}.jsonl`), '{坏行\n');
-  enqueue({ key: 'k', text: '后面的' }, { dir });
+  fs.mkdirSync(path.join(dir, 'queue'), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, 'queue', `${encodeURIComponent('k')}.jsonl`),
+    `${JSON.stringify({ id: 'q1', key: 'k', text: '好的', fork: false, queuedAt: 1 })}\n{坏行\n${JSON.stringify({ id: 'q2', key: 'k', text: '后面的', fork: false, queuedAt: 2 })}\n`,
+  );
   assert.deepEqual(listQueue('k', { dir }).map((i) => i.text), ['好的', '后面的']);
 });
 
@@ -232,16 +234,16 @@ test('sessionState 带出排队中的消息——不透出用户会以为发丢�
 
 test('队列项带 principalId，缺失时（旧版遗留）视为 owner', () => {
   const dir = tmpDir();
-  enqueue({ key: 'claude:k', text: '一', principalId: 'friend' }, { dir });
-  assert.equal(listQueue('claude:k', { dir })[0].principalId, 'friend');
-
-  // 旧版写下的队列项没有这个字段，读到时不能变成 undefined 到处传
-  fs.appendFileSync(
+  // 旧版写下的队列项没有 principalId，迁移读入时不能变成 undefined 到处传
+  fs.mkdirSync(path.join(dir, 'queue'), { recursive: true });
+  fs.writeFileSync(
     path.join(dir, 'queue', `${encodeURIComponent('claude:k')}.jsonl`),
-    `${JSON.stringify({ id: 'old', key: 'claude:k', text: '二', fork: false, queuedAt: 1 })}\n`,
+    `${JSON.stringify({ id: 'old', key: 'claude:k', text: '旧项', fork: false, queuedAt: 1 })}\n`,
   );
+  enqueue({ key: 'claude:k', text: '新项', principalId: 'friend' }, { dir });
   const items = listQueue('claude:k', { dir });
-  assert.equal(items[1].principalId, 'owner');
+  assert.equal(items[0].principalId, 'owner');
+  assert.equal(items[1].principalId, 'friend');
 });
 
 // ── 电脑上那轮跑完了，排着的消息得有人放出来（2026-10-09）──────────────

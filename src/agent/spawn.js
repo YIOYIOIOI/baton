@@ -72,41 +72,73 @@ export async function runBuffered(command, args, {
 
 /**
  * @param {{ command: string, args: string[], cwd?: string, message?: string,
- *   onLine?: (line: string) => void, onStart?: (h: { kill: () => void, detachedGroup?: boolean, onPid?: (listener: (pid: number, birth?: string) => void) => void }) => void,
+ *   onLine?: (line: string) => void, onStart?: (h: { kill: () => void, detach?: () => boolean, detachedGroup?: boolean, onPid?: (listener: (pid: number, birth?: string) => void) => void }) => void,
  *   timeoutMs?: number | null, maxStderrBytes?: number, maxRetainedBytes?: number, env?: NodeJS.ProcessEnv,
+ *   detachable?: boolean,
  *   runtime?: {command: string, shell: boolean|string, env: NodeJS.ProcessEnv} | null }} opts
  */
 export async function runProcess({
   command, args, cwd, message, onLine, onStart, timeoutMs = null,
-  maxStderrBytes = 512 * 1024, maxRetainedBytes = 8 * 1024 * 1024, env = process.env, runtime = null,
+  maxStderrBytes = 512 * 1024, maxRetainedBytes = 8 * 1024 * 1024, env = process.env,
+  detachable = false, runtime = null,
 }) {
   let child;
   let tree;
   let killed = false;
+  let detached = false;
+  let settleDetach = null;
   const identity = workerIdentity();
   onStart?.({
     detachedGroup: process.platform !== 'win32',
     kill() { killed = true; tree?.stop(); },
+    detach() {
+      if (killed || detached) return false;
+      detached = true;
+      try {
+        if (child) {
+          child.stdout?.removeAllListeners('data');
+          child.stderr?.removeAllListeners('data');
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          child.stdin?.destroy();
+          unrefStream(child.stdin);
+          unrefStream(child.stdout);
+          unrefStream(child.stderr);
+          child.unref?.();
+        }
+      } catch {
+        // best-effort detach
+      }
+      settleDetach?.();
+      return true;
+    },
     onPid: identity.observe,
   });
   let launch;
   try {
     launch = runtime ?? await cliLaunch(command, env, true, cwd ?? process.cwd());
   } catch (err) {
-    return { code: -1, lines: [], stderr: err.message, timedOut: false, killed };
+    return { code: -1, lines: [], stderr: err.message, timedOut: false, killed, detached };
   }
-  if (killed) return { code: null, lines: [], stderr: '', timedOut: false, killed };
+  if (killed || detached) return { code: null, lines: [], stderr: '', timedOut: false, killed, detached };
   // Claude 的配置路径为 .cmd 预加过外层引号；直接启动原生 .exe 时传原始路径。
   const argv = command === 'claude' && !launch.shell
     ? args.map((arg, i) => ['--mcp-config', '--settings'].includes(args[i - 1]) ? arg.replace(/^"(.*)"$/, '$1') : arg)
     : args;
   return new Promise((resolve) => {
+    let resolved = false;
+    const finish = (result) => {
+      if (resolved) return;
+      resolved = true;
+      resolve(result);
+    };
+    const useDetached = process.platform !== 'win32' || detachable;
     child = spawn(launch.command, argv, {
       cwd,
       env: launch.env,
       shell: launch.shell,
       windowsHide: true,
-      ...(process.platform !== 'win32' ? { detached: true } : {}),
+      ...(useDetached ? { detached: true } : {}),
     });
 
     tree = childTree(child);
@@ -137,17 +169,8 @@ export async function runProcess({
     let stderr = '';
     let timedOut = false;
 
-    // shell:true 下 child 是 cmd.exe，child.kill() 只杀那一层，真正的 agent
-    // 照跑到底：stdout 管道不关 → promise 永不 resolve → 轮次永远挂在 running。
-    // 实测踩过两次——外部停止回报 stopped:true 却什么都没停下；timeoutMs
-    // 也形同虚设（30 秒超时对一个活 60 秒的进程毫无作用）。必须杀整棵树。
     const killTree = () => tree.stop();
 
-    // 整轮时长**默认不设上限**（2026-10-01 起）。
-    //
-    // 原来默认 600 秒，一到就杀整棵树，会把长任务在正常执行中途杀掉；
-    // 改由用户点停止收尾——stopTurn 走的也是 killTree，整棵树一起杀。
-    // 显式传 timeoutMs 仍然有效（测试在用）。
     const timer = timeoutMs > 0
       ? setTimeout(() => {
         timedOut = true;
@@ -155,6 +178,11 @@ export async function runProcess({
       }, timeoutMs)
       : null;
     timer?.unref?.();
+
+    settleDetach = () => {
+      clearTimeout(timer);
+      finish({ code: null, lines: [...headLines, ...tailLines], stderr, timedOut: false, killed: false, detached: true });
+    };
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
@@ -177,7 +205,6 @@ export async function runProcess({
       stderr += c.length > room ? `${c.slice(0, room)}\n...[stderr truncated]` : c;
     });
 
-    // error 也可能是取消信号没发成；只有 close 确认子进程与输出管道已关闭。
     let spawnFailed = false;
     child.on('error', (err) => {
       spawnFailed = !child.pid;
@@ -185,19 +212,19 @@ export async function runProcess({
     });
     child.on('close', async (code) => {
       clearTimeout(timer);
+      if (detached) return;
       await tree.wait();
       if (buf.trim()) emitLine(buf.trim());
-      resolve({ code: spawnFailed ? -1 : code, lines: [...headLines, ...tailLines], stderr, timedOut, killed });
+      finish({ code: spawnFailed ? -1 : code, lines: [...headLines, ...tailLines], stderr, timedOut, killed, detached: false });
     });
 
-    // 对方没读完就退了（命令不存在、凭据不对当场退出），写 stdin 会报 EPIPE——
-    // Windows 上报的是 `write EOF`。没人接这个 error 事件，它就会把守护进程带走
-    // （2026-10-01 审查）。记进 stderr，这一轮照常以进程的退出码收尾。
     child.stdin.on('error', (err) => { stderr += `\n写 stdin 失败：${err.message}`; });
     const bound = onStart ? identity.bind(child) : Promise.resolve();
     void bound.then(() => {
+      if (detached) return;
       child.stdin.end(killed || timedOut ? '' : (message ?? ''), 'utf8');
     }, (err) => {
+      if (detached) return;
       stderr += `\n登记运行进程失败：${err.message}`;
       killTree();
       child.stdin.end();

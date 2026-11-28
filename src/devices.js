@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import { withJsonWriteLock, writeJsonAtomic } from './json-store.js';
+import { log } from './infra/log.js';
+import { getStoreRepos } from './infra/store/repos.js';
+import { BATON_DIR } from './config.js';
 
 const TOUCH_INTERVAL_MS = 60_000;
 
@@ -115,7 +118,7 @@ export function fileDevices(file) {
       reported = false;
     } catch (err) {
       if (err.code === 'ENOENT' && !sawFile) return snapshot;
-      if (!reported) console.error(`[baton] ${file} 无法验证，请恢复设备清单。`);
+      if (!reported) log.error('devices.store_corrupt', { path: file, err });
       reported = true;
       if (strict) throw new Error('无法安全更新设备清单，请先恢复文件。', { cause: err });
     }
@@ -129,6 +132,30 @@ export function fileDevices(file) {
     sawFile = true;
     return true;
   }));
+}
+
+/** SQLite-backed device registry stored in `baton.db` (`devices` table, §8.3). */
+export function sqliteDevices(dir = BATON_DIR) {
+  return {
+    register({ deviceId, principalId, generation = null, userAgent = '', now = Date.now() }) {
+      if (!deviceId) return null;
+      const { label, platform } = parseDeviceAgent(userAgent);
+      return getStoreRepos(dir).devices.register({ deviceId, principalId, generation, label, platform, now });
+    },
+    touch(deviceId, now = Date.now()) {
+      if (!deviceId) return false;
+      try { return getStoreRepos(dir).devices.touch(deviceId, now, TOUCH_INTERVAL_MS); } catch { return false; }
+    },
+    get(deviceId) {
+      return getStoreRepos(dir).devices.get(deviceId);
+    },
+    list({ principalId = null } = {}) {
+      return getStoreRepos(dir).devices.list({ principalId });
+    },
+    remove(deviceId) {
+      return getStoreRepos(dir).devices.remove(deviceId);
+    },
+  };
 }
 
 /** In-memory device registry for isolated tests and ephemeral runs. */

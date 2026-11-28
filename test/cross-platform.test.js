@@ -82,12 +82,14 @@ test('scanRecent 对超大 transcript 采用有界窗口读取，不整体 readF
   assert.ok(models.includes('claude-sonnet-5'));
 });
 
-test('appendAuditEvent 支持安全事件记账与超过上限时自动轮转至 audit.log.1', () => {
+test('appendAuditEvent 支持安全事件记账与结构化导出', async () => {
+  const { exportAuditEvents } = await import('../src/audit.js');
   const dir = tmpDir();
-  appendAuditEvent({ type: 'pair_ok', principal: 'owner', deviceId: 'dev1' }, { dir, maxBytes: 120 });
-  appendAuditEvent({ type: 'device_revoked', principal: 'owner', deviceId: 'dev1' }, { dir, maxBytes: 120 });
-  appendAuditEvent({ type: 'unpair', principal: 'owner', deviceId: 'dev2' }, { dir, maxBytes: 120 });
+  appendAuditEvent({ type: 'pair_ok', principal: 'owner', deviceId: 'dev1' }, { dir });
+  appendAuditEvent({ type: 'device_revoked', principal: 'owner', deviceId: 'dev1' }, { dir });
+  appendAuditEvent({ type: 'unpair', principal: 'owner', deviceId: 'dev2' }, { dir });
 
-  assert.ok(fs.existsSync(path.join(dir, 'audit.log')));
-  assert.ok(fs.existsSync(path.join(dir, 'audit.log.1')));
+  const events = exportAuditEvents({ dir });
+  assert.deepEqual(events.map((e) => e.type), ['pair_ok', 'device_revoked', 'unpair']);
+  assert.equal(events[0].deviceId, 'dev1');
 });

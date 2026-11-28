@@ -108,7 +108,7 @@ test('传输轴死了圆点不许继续呼吸', () => {
   expect(groupsSrc).toMatch(/if \(link !== 'ok'\) return 'idle'/);
 });
 
-const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'components', 'ui.tsx'), 'utf8');
+const uiSrc = fs.readFileSync(path.join(__dirname, '..', 'components', 'ui', 'FloatBar.tsx'), 'utf8');
 
 test('浮动顶栏必须避开灵动岛/刘海', () => {
   // owner 实测：顶栏贴在 top:0，右边那颗按钮正好落在灵动岛底下，点不到。

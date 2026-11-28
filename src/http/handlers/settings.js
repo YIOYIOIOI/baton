@@ -37,7 +37,9 @@ function readOnlyPreference() {
   return { status: 403, body: errorBody('send_disabled', '只读模式下不能更改会话偏好。', '请使用有写入权限的身份。') };
 }
 
-export function setSessionEffort({ repo, config, key, effort }) {
+export function setSessionEffort({
+  repo, config, key, effort, explicit = false, prefs = { set: setEffort },
+}) {
   if (config?.allowSend !== true) return readOnlyPreference();
   const member = repo.getSession(key);
   if (!member) {
@@ -51,8 +53,8 @@ export function setSessionEffort({ repo, config, key, effort }) {
         `只接受 ${EFFORTS.join(' / ')}。`),
     };
   }
-  const saved = setEffort(key, effort || null);
-  return { status: 200, body: { effort: saved } };
+  const saved = prefs.set(key, effort || null, { explicit: Boolean(explicit || effort) });
+  return { status: 200, body: { effort: saved, effortExplicit: Boolean(saved || explicit) } };
 }
 
 /**
@@ -140,8 +142,9 @@ export async function writePermission({ principal, agent, mode, sandbox = codexS
  * 没跑过」区别开：后者选中后失败时，人才知道该去怀疑中转而不是怀疑 Baton。
  */
 export async function listModels({
-  discover = discoverModels, claude = claudeDefaults, agCatalog = antigravityCatalog, waitMs = 12_000, force = false,
+  discover = discoverModels, claude = claudeDefaults, agCatalog = antigravityCatalog, waitMs = undefined, force = false,
 } = {}) {
+  const effectiveWaitMs = waitMs ?? (force ? 26_000 : 4000);
   let m;
   try {
     m = await discover({ force });
@@ -151,16 +154,16 @@ export async function listModels({
   }
   /*
     Claude 的「默认」与 Antigravity 的权威模型目录（ACP / agy models）都在守护进程启动时后台预热；
-    这里并行竞速 waitMs，拿到就拼进结果，超时照常返回，不让整张模型表卡死。
+    这里并行竞速 effectiveWaitMs，拿到就拼进结果，超时照常返回，不让整张模型表卡死。
   */
   const [probed, agCat] = await Promise.all([
     Promise.race([
       claude({ effort: getDefaultEffort('claude') }).catch(() => null),
-      new Promise((r) => { setTimeout(() => r(null), waitMs).unref?.(); }),
+      new Promise((r) => { setTimeout(() => r(null), effectiveWaitMs).unref?.(); }),
     ]),
     Promise.race([
       agCatalog().catch(() => null),
-      new Promise((r) => { setTimeout(() => r(null), waitMs).unref?.(); }),
+      new Promise((r) => { setTimeout(() => r(null), effectiveWaitMs).unref?.(); }),
     ]),
   ]);
   const config = m.config ?? {};
@@ -187,7 +190,10 @@ export async function listModels({
 }
 
 /** 设置（或清除）某个会话用哪个模型。传空字符串/null = 回到 agent 默认。 */
-export function setSessionModel({ repo, config, key, model, prefs = { set: setModel, get: getModel } }) {
+export function setSessionModel({
+  repo, config, key, model, explicit = false,
+  prefs = { set: setModel, get: getModel }, latest = latestTurn,
+}) {
   if (config?.allowSend !== true) return readOnlyPreference();
   if (!repo.getSession(key)) {
     return { status: 404, body: errorBody('unknown_session', `找不到会话 ${key}。`, '返回列表刷新一次。') };
@@ -203,12 +209,13 @@ export function setSessionModel({ repo, config, key, model, prefs = { set: setMo
   }
   // 只改下一轮。正在跑的那一轮已经起了进程，模型是启动时定死的——
   // 谎称「已切换」会让人以为当前这轮的回答来自新模型。
-  const running = latestTurn(key)?.status === 'running';
-  prefs.set(key, picked);
+  const running = latest(key)?.status === 'running';
+  prefs.set(key, picked, { explicit: Boolean(explicit || picked) });
   return {
     status: 200,
     body: {
       model: picked,
+      modelExplicit: Boolean(picked || explicit),
       appliesTo: running ? 'next' : 'now',
       note: running ? '当前这轮仍用原模型，下一条消息起生效。' : null,
     },

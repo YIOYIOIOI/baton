@@ -6,6 +6,22 @@ import path from 'node:path';
 
 const exec = promisify(execFile);
 const probe = fileURLToPath(new URL('../../scripts/codex-runtime.ps1', import.meta.url));
+const WINDOWS_RUNTIME_CACHE_TTL_MS = 60_000;
+/** @type {Map<string, { snapshot: { desktop: string | null, variables: Record<string, string> }, mtimeMs: number | null, at: number }>} */
+const windowsRuntimeCache = new Map();
+
+export function clearCodexRuntimeCache() {
+  windowsRuntimeCache.clear();
+}
+
+function statMtime(file) {
+  if (!file) return null;
+  try {
+    return fs.statSync(file).mtimeMs;
+  } catch {
+    return -1;
+  }
+}
 
 async function readWindowsRuntime(env, managed) {
   if (process.env.BATON_NO_CLI_PROBES === '1') return { desktop: null, variables: {} };
@@ -16,16 +32,41 @@ async function readWindowsRuntime(env, managed) {
   return JSON.parse(stdout);
 }
 
-export async function codexRuntime(env = process.env, { platform = process.platform, readWindows = readWindowsRuntime } = {}) {
+export async function codexRuntime(env = process.env, { platform = process.platform, readWindows = readWindowsRuntime, useCache = readWindows === readWindowsRuntime } = {}) {
   const fallback = { command: 'codex', shell: platform === 'win32', env };
   if (platform !== 'win32') return fallback;
   const managed = env.BATON_CODEX_LOGIN_ENV === '1';
-  let snapshot;
-  try {
-    snapshot = await readWindows(env, managed);
-  } catch {
-    if (managed) throw new Error('无法读取 Windows 的 Codex 登录环境，请检查 PowerShell 7。');
-    return fallback;
+  const cacheKey = `${managed ? '1' : '0'}|${env.LOCALAPPDATA ?? ''}|${env.ProgramFiles ?? ''}`;
+  let snapshot = null;
+  if (useCache) {
+    const cached = windowsRuntimeCache.get(cacheKey);
+    if (cached) {
+      if (cached.snapshot.desktop) {
+        // Auto-invalidate if Codex App upgrades or binary moves (§6.8)
+        const currentMtime = statMtime(cached.snapshot.desktop);
+        if (currentMtime === cached.mtimeMs && (!managed || Date.now() - cached.at < WINDOWS_RUNTIME_CACHE_TTL_MS)) {
+          snapshot = cached.snapshot;
+        }
+      } else if (Date.now() - cached.at < WINDOWS_RUNTIME_CACHE_TTL_MS) {
+        snapshot = cached.snapshot;
+      }
+    }
+  }
+  if (!snapshot) {
+    try {
+      snapshot = await readWindows(env, managed);
+    } catch {
+      if (managed) throw new Error('无法读取 Windows 的 Codex 登录环境，请检查 PowerShell 7。');
+      return fallback;
+    }
+    if (useCache && snapshot) {
+      const mtimeMs = statMtime(snapshot.desktop);
+      windowsRuntimeCache.set(cacheKey, {
+        snapshot,
+        mtimeMs: mtimeMs === -1 ? null : mtimeMs,
+        at: Date.now(),
+      });
+    }
   }
   const command = snapshot.desktop || fallback.command;
   let childEnv = env;

@@ -1,27 +1,11 @@
+import { formatMessage, resolveLocale, SHARED_EN, SHARED_ZH, type Locale } from '@baton/i18n';
 import { useLocalePref, type LocalePref } from '@/store/locale';
 import { Platform } from 'react-native';
 
-export type AppLocale = 'en' | 'zh';
-
-function detectSystemLocale(): string | null {
-  try {
-    const nav = (globalThis as { navigator?: { language?: string } }).navigator;
-    if (nav?.language) return nav.language;
-  } catch {
-    // Ignore missing navigator in Node pre-render or tests.
-  }
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().locale ?? null;
-  } catch {
-    return null;
-  }
-}
+export type AppLocale = Locale;
 
 export function resolveAppLocale(pref: LocalePref, systemLang?: string | null): AppLocale {
-  if (pref === 'en' || pref === 'zh') return pref;
-  const raw = systemLang !== undefined ? systemLang : detectSystemLocale();
-  if (!raw || !raw.trim()) return 'zh';
-  return raw.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+  return resolveLocale(pref, systemLang);
 }
 
 export const NEW_ZH = {
@@ -253,18 +237,14 @@ export const EN = {
 export type EnKey = keyof typeof EN;
 export type NewKey = keyof typeof NEW_ZH;
 
-function format(template: string, vars?: Record<string, string | number>): string {
-  if (!vars) return template;
-  return template.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
-}
-
 export function en(key: EnKey, vars?: Record<string, string | number>): string {
-  return format(EN[key], vars);
+  return formatMessage(EN[key] ?? SHARED_EN[key] ?? key, vars);
 }
 
 export function trNew(locale: AppLocale, key: NewKey, vars?: Record<string, string | number>): string {
   const table = locale === 'en' ? EN : NEW_ZH;
-  return format(table[key], vars);
+  const fallback = locale === 'en' ? SHARED_EN : SHARED_ZH;
+  return formatMessage(table[key] ?? fallback[key] ?? key, vars);
 }
 
 export function useLocale() {

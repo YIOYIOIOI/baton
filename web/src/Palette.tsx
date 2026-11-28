@@ -6,7 +6,7 @@ import { Modal } from './Modal';
 import { getPrefs, setPrefs, usePrefs } from './prefs';
 import { navigate } from './router';
 import { ago, dirLabel } from './sessions';
-import { copyText, keyLabel, openShortcuts, openUsage, toggleRail } from './ui';
+import { copyText, keyLabel, openSettings, openShortcuts, openUsage, toggleRail } from './ui';
 import { openSessionTerminal } from './terminal';
 import './palette.css';
 
@@ -78,7 +78,7 @@ function commands(
   }
   out.push(
     { kind: 'cmd', id: 'rail', label: t('short.rail'), hint: hint('mod+b'), run: toggleRail },
-    { kind: 'cmd', id: 'settings', label: t('shell.settings'), hint: hint('mod+,'), run: () => navigate('/about') },
+    { kind: 'cmd', id: 'settings', label: t('shell.settings'), hint: hint('mod+,'), run: openSettings },
     { kind: 'cmd', id: 'keys', label: t('shell.shortcuts'), hint: hint('mod+/'), run: openShortcuts },
     ...(isOwner ? [{ kind: 'cmd' as const, id: 'usage', label: t('shell.usage'), run: openUsage }] : []),
     {

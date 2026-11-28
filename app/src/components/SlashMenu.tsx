@@ -3,7 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTheme, type Theme } from '@/theme';
 import { useConnection } from '@/store/connection';
 import type { Agent, SlashCommand, SlashList } from '@/api/types';
-import { replaceToken, tokenAt } from '@/api/slash';
+import { mentionMarksFor, replaceToken, tokenAt } from '@/api/slash';
 import * as haptics from '@/feedback/haptics';
 import { Tappable } from './ui';
 
@@ -33,7 +33,11 @@ export function useSlashMenu({ sessionKey, agent, value, caret, onPick }: {
   const t = useTheme();
   const s = st(t);
   const client = useConnection((x) => x.client);
-  const token = agent ? tokenAt(value, caret, agent === 'codex' ? '/$' : '/') : null;
+  const capabilities = useConnection((x) => x.capabilities);
+  const agentCap = agent ? capabilities?.agents?.[agent] ?? null : null;
+  const sigil = agentCap?.mentionSigil ?? (agent === 'codex' ? '$' : '/');
+  const marks = mentionMarksFor({ mentionSigil: sigil });
+  const token = agent ? tokenAt(value, caret, marks) : null;
   const [list, setList] = useState<SlashList | null>(() => memo.get(sessionKey) ?? null);
   const [loading, setLoading] = useState(false);
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -85,7 +89,7 @@ export function useSlashMenu({ sessionKey, agent, value, caret, onPick }: {
   }, [open, list, token, query]);
 
   if (!open || !token) return null;
-  const mention = list?.mention ?? (agent === 'codex' ? '$' : '/');
+  const mention = list?.mention ?? sigil;
   const pick = (c: SlashCommand) => {
     haptics.tap();
     const r = replaceToken(value, token, `${mention}${c.name}`);

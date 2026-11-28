@@ -71,9 +71,8 @@ test('owner 可按已知设备号吊销清单缺失的设备；访客不能借�
     const missing = auth.verifyPair(auth.newPairingCode('friend'));
     const guest = auth.verifyPair(auth.newPairingCode('friend'));
     devices.remove(missing.deviceId);
-    const revoke = (bearer, deviceId) => fetch(`${base}/api/devices/revoke`, {
-      method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId }),
+    const revoke = (bearer, deviceId) => fetch(`${base}/api/v1/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE', headers: { authorization: `Bearer ${bearer}` },
     });
     assert.equal((await revoke(guest.bearer, missing.deviceId)).status, 404);
     assert.equal((await revoke(TOKEN, missing.deviceId)).status, 200);
@@ -104,7 +103,7 @@ async function withDeviceServer(fn, { config = {} } = {}) {
 test('HTTP 配对、设备列表（owner/guest 隔离）、远程吊销实时生效', async () => {
   await withDeviceServer(async ({ base, auth }) => {
     const code1 = auth.newPairingCode(OWNER_ID);
-    const pair1 = await fetch(`${base}/api/pair`, {
+    const pair1 = await fetch(`${base}/api/v1/pair`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0) Safari/604.1' },
       body: JSON.stringify({ code: code1, want: 'bearer' }),
@@ -115,7 +114,7 @@ test('HTTP 配对、设备列表（owner/guest 隔离）、远程吊销实时生
     const { bearer: ownerBearer } = await pair1.json();
 
     const code2 = auth.newPairingCode('friend');
-    const pair2 = await fetch(`${base}/api/pair`, {
+    const pair2 = await fetch(`${base}/api/v1/pair`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (Linux; Android 15) Chrome/131.0' },
       body: JSON.stringify({ code: code2, want: 'bearer' }),
@@ -123,7 +122,7 @@ test('HTTP 配对、设备列表（owner/guest 隔离）、远程吊销实时生
     const { bearer: guestBearer } = await pair2.json();
 
     // owner 看到两台设备，自己的标为 current: true
-    const ownerList = await (await fetch(`${base}/api/devices`, {
+    const ownerList = await (await fetch(`${base}/api/v1/devices`, {
       headers: { authorization: `Bearer ${ownerBearer}` },
     })).json();
     assert.equal(ownerList.devices.length, 2);
@@ -133,35 +132,33 @@ test('HTTP 配对、设备列表（owner/guest 隔离）、远程吊销实时生
     assert.equal(other.principalId, 'friend');
 
     // guest 只能看到自己的，且不能吊销 owner 的设备
-    const guestList = await (await fetch(`${base}/api/devices`, {
+    const guestList = await (await fetch(`${base}/api/v1/devices`, {
       headers: { authorization: `Bearer ${guestBearer}` },
     })).json();
     assert.deepEqual(guestList.devices.map((d) => d.id), [other.id]);
 
-    const deny = await fetch(`${base}/api/devices/revoke`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${guestBearer}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId: cur.id }),
+    const deny = await fetch(`${base}/api/v1/devices/${encodeURIComponent(cur.id)}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${guestBearer}` },
     });
     assert.equal(deny.status, 404);
 
     // owner 吊销 guest 设备后，guest bearer 立即 401
-    const rev = await fetch(`${base}/api/devices/revoke`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${ownerBearer}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ deviceId: other.id }),
+    const rev = await fetch(`${base}/api/v1/devices/${encodeURIComponent(other.id)}`, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${ownerBearer}` },
     });
     assert.equal(rev.status, 200);
     assert.equal((await rev.json()).revoked, true);
 
-    const blocked = await fetch(`${base}/api/health`, {
+    const blocked = await fetch(`${base}/api/v1/health`, {
       headers: { authorization: `Bearer ${guestBearer}` },
     });
     assert.equal(blocked.status, 401);
   });
 });
 
-test('POST /api/pair/qr 仅限 owner，生成合法配对码与 SVG 二维码', async () => {
+test('POST /api/v1/pair/qr 仅限 owner，生成合法配对码与 SVG 二维码', async () => {
   const auth = createAuth({ token: TOKEN, principals: [OWNER, GUEST] });
   const mintQr = buildRoutes({ auth }).find((r) => r.name === 'mintPairQr');
 

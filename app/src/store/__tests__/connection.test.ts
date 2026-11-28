@@ -115,7 +115,7 @@ test('PWA locks, clears the active draft, and retries only with its own cookie a
   browserFetch.mockResolvedValue(ok({ ok: true, revoked: 'device' }));
   expect(await useConnection.getState().retryUnpair()).toBe(true);
   expect(getBrowserLock()).toBe('locked');
-  expect(browserFetch.mock.calls.every(([url, init]) => url === '/api/unpair'
+  expect(browserFetch.mock.calls.every(([url, init]) => url === '/api/v1/unpair'
     && init.credentials === 'same-origin' && init.redirect === 'error' && !init.headers)).toBe(true);
 });
 
@@ -139,7 +139,7 @@ test('a lost pairing receipt is recovered only for a verified change of authenti
   browserFetch.mockResolvedValueOnce(health('previous-device')).mockResolvedValueOnce(health('new-device'));
   await pairBrowser(async () => { expect(getBrowserLock()).toBe('pairing'); return null; });
   expect(getBrowserLock()).toBeNull();
-  expect(browserFetch.mock.calls.every(([url, init]) => url === '/api/health' && init.credentials === 'same-origin' && init.redirect === 'error')).toBe(true);
+  expect(browserFetch.mock.calls.every(([url, init]) => url === '/api/v1/health' && init.credentials === 'same-origin' && init.redirect === 'error')).toBe(true);
   browserFetch.mockResolvedValue(health('same-device'));
   await expect(pairBrowser(async () => null)).rejects.toThrow('pairing_unconfirmed');
   expect(getBrowserLock()).toBe('pairing');
@@ -172,7 +172,7 @@ test('native retries revocation with the saved device credential and the origina
   expect(mockDisk.has('baton.pendingUnpair')).toBe(false);
   const calls = transport.mock.calls.filter(([url]) => url.endsWith('/unpair'));
   expect(calls.length).toBeGreaterThan(1);
-  expect(calls.every(([url, init]) => url === remote + '/api/unpair' && init.credentials === 'omit'
+  expect(calls.every(([url, init]) => url === remote + '/api/v1/unpair' && init.credentials === 'omit'
     && init.redirect === 'error' && init.headers.Authorization === 'Bearer synthetic-device')).toBe(true);
 });
 

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   CLAUDE_ROOT, CODEX_ROOT, GEMINI_ROOT,
   claudeSessionFiles, codexRolloutFiles, antigravitySessionFiles, decodeKey, sessionRef, parseAntigravityRel, isTransientFileError,
@@ -14,6 +16,7 @@ import {
   resolveProject, resolveTitle,
 } from './titles.js';
 import { createHeadCache, createTailCache } from './cache.js';
+import { infoCacheStats } from './sessioninfo.js';
 
 /** 单个会话查找复用标题源的时长。见 createRepo 里 titleSources 那段。 */
 const SOURCES_TTL_MS = 2000;
@@ -40,7 +43,7 @@ export function createRepo(opts = {}) {
   const roots = { claude: claudeRoot, codex: codexRoot, antigravity: geminiRoot };
 
   function headFacts(ref) {
-    const hit = heads.get(ref.file, ref.size);
+    const hit = heads.get(ref.file, ref.size, ref.fileId ?? null);
     if (hit) return hit;
     counters.headReads += 1;
     const head = readHead(ref.file);
@@ -58,13 +61,13 @@ export function createRepo(opts = {}) {
     }
     const complete = ref.agent === 'antigravity' || Boolean(value.cwd)
       || (ref.agent === 'claude' ? ref.size >= CLAUDE_HEAD_LIMIT : head.truncated);
-    heads.set(ref.file, ref.size, value, complete);
+    heads.set(ref.file, ref.size, value, complete, ref.fileId ?? null);
     return value;
   }
 
   function tailFacts(ref) {
     if (ref.agent === 'codex') return { customTitle: null, lastTs: null };
-    const hit = tails.get(ref.file, ref.size, ref.mtimeMs);
+    const hit = tails.get(ref.file, ref.size, ref.mtimeMs, ref.fileId ?? null);
     if (hit) return hit;
     counters.tailReads += 1;
     let value;
@@ -79,7 +82,7 @@ export function createRepo(opts = {}) {
         value = claudeTail(parseLines(readTail(ref.file, 1024 * 1024).lines));
       }
     }
-    tails.set(ref.file, ref.size, ref.mtimeMs, value);
+    tails.set(ref.file, ref.size, ref.mtimeMs, value, ref.fileId ?? null);
     return value;
   }
 
@@ -89,12 +92,69 @@ export function createRepo(opts = {}) {
     「App 里改了标题、手机上要跟着变」（v1 §6）靠的是它。
   */
   let sources = null;
+  let sourcesFingerprint = null;
+
+  function statSig(filePath) {
+    if (!filePath) return '-';
+    try {
+      const st = fs.statSync(filePath);
+      return `${st.size}:${Math.trunc(st.mtimeMs)}`;
+    } catch {
+      return '0';
+    }
+  }
+
+  function dirSig(dirPath, depth = 0) {
+    if (!dirPath) return '-';
+    try {
+      const st = fs.statSync(dirPath);
+      const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+      let sig = `${entries.length}:${Math.trunc(st.mtimeMs)}`;
+      for (const e of entries) {
+        const full = path.join(dirPath, e.name);
+        try {
+          if (e.isDirectory() && depth < 3) {
+            sig += `/${e.name}[${dirSig(full, depth + 1)}]`;
+          } else {
+            const cst = fs.statSync(full);
+            sig += `,${e.name}:${cst.size}:${Math.trunc(cst.mtimeMs)}`;
+          }
+        } catch {
+          // ignore transient
+        }
+      }
+      return sig;
+    } catch {
+      return '0';
+    }
+  }
+
+  function computeTitleSourceFingerprint() {
+    const parts = [
+      statSig(codexStateFile),
+      statSig(codexIndexFile),
+      dirSig(registryRoot),
+    ];
+    if (geminiRoot) {
+      parts.push(statSig(path.join(geminiRoot, 'antigravity', 'conversation_summaries.db')));
+      parts.push(statSig(path.join(geminiRoot, 'antigravity-ide', 'conversation_summaries.db')));
+    }
+    return parts.join('|');
+  }
+
   function titleSources({ fresh = false } = {}) {
     if (!fresh && sources && Date.now() - sources.at < SOURCES_TTL_MS) return sources;
+    const fp = computeTitleSourceFingerprint();
+    if (sources && fp === sourcesFingerprint) {
+      sources.at = Date.now();
+      return sources;
+    }
     counters.registryReads += 1;
     const codex = codexStateFile ? codexApp({ file: codexStateFile }) : null;
+    sourcesFingerprint = fp;
     sources = {
       at: Date.now(),
+      fingerprint: fp,
       app: claudeApp({ root: registryRoot }),
       descriptions: codex?.descriptions ?? new Map(),
       chats: codex?.chats,
@@ -169,7 +229,10 @@ export function createRepo(opts = {}) {
     return members.filter((m) => best.get(`${m.agent}:${m.providerId}`) === m);
   }
 
-  function collect() {
+  // Derived in-memory snapshot of built chains (§6.5b, P1: never persisted, invalidated on any stat/mtime mismatch)
+  let cachedListSnapshot = null;
+
+  function collectChains() {
     const t0 = Date.now();
     counters.scans += 1;
     const src = titleSources({ fresh: true });
@@ -178,6 +241,14 @@ export function createRepo(opts = {}) {
       ...codexRolloutFiles({ root: codexRoot }),
       ...(geminiRoot ? antigravitySessionFiles({ root: geminiRoot }) : []),
     ];
+    let refsFp = `${src.fingerprint}#${refs.length}`;
+    for (const ref of refs) {
+      refsFp += `;${ref.key}|${ref.size}|${Math.trunc(ref.mtimeMs)}|${ref.fileId ?? ''}`;
+    }
+    if (cachedListSnapshot && cachedListSnapshot.fingerprint === refsFp) {
+      counters.scanMs = Date.now() - t0;
+      return cachedListSnapshot.chains;
+    }
     const members = [];
     for (const ref of refs) {
       try {
@@ -186,8 +257,10 @@ export function createRepo(opts = {}) {
         if (!isTransientFileError(error)) throw error;
       }
     }
+    const chains = buildChains(newestPerId(members));
+    cachedListSnapshot = { fingerprint: refsFp, chains };
     counters.scanMs = Date.now() - t0;
-    return newestPerId(members);
+    return chains;
   }
 
   function lookup(target) {
@@ -202,7 +275,7 @@ export function createRepo(opts = {}) {
 
   return {
     listChains() {
-      return buildChains(collect());
+      return collectChains();
     },
     // key 本来就指明了是哪个文件：只 stat 它一个，不再把两棵树整个列一遍
     getSession(key) {
@@ -232,7 +305,14 @@ export function createRepo(opts = {}) {
       return member ? { status: 'present', member } : { status: 'unavailable' };
     },
     stats() {
-      return { ...counters };
+      return {
+        ...counters,
+        caches: {
+          head: { entries: heads.size, bytes: heads.bytes, evictions: heads.evictions },
+          tail: { entries: tails.size, bytes: tails.bytes, evictions: tails.evictions },
+          info: infoCacheStats(),
+        },
+      };
     },
   };
 }

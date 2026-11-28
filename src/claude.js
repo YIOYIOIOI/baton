@@ -1,10 +1,15 @@
 import { makeEvent } from './events.js';
+import { recordUnknownRecord } from './infra/diagnostics.js';
 
 // 非对话内容的记录类型，一律不进事件流。
 // 显式列出而非依赖「没有分支匹配」——否则日后若加了通用兜底分支，它们会悄悄漏进来。
 // `mode` 形如 {type:'mode', mode:'normal', sessionId}，是交互模式标记（实测 90 条）。
 const DISCARD = new Set([
   'attachment', 'atis-latch', 'queue-operation', 'last-prompt', 'custom-title', 'mode',
+]);
+const KNOWN_TYPES = new Set([
+  ...DISCARD, 'user', 'assistant', 'system', 'agent-name', 'ai-title', 'progress',
+  'file-history-snapshot', 'summary', 'pr-link', 'result',
 ]);
 
 export function claudeHead(records, ownId) {
@@ -352,6 +357,11 @@ export function claudeEvents(records) {
           }));
         }
       });
+      return;
+    }
+
+    if (r.type && !KNOWN_TYPES.has(r.type)) {
+      recordUnknownRecord('claude', r.type);
     }
   });
   return out;

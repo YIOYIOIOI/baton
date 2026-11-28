@@ -49,7 +49,7 @@ export async function runPairCommand(argv = [], { batonDir = BATON_DIR, openQr =
   }
 
   const forId = parsed.for;
-  const url = `${formatHttpUrl(connectHost, targetPort)}/api/pair/new`;
+  const url = `${formatHttpUrl(connectHost, targetPort)}/api/v1/pair/codes`;
   let res;
   try {
     res = await fetch(url, {

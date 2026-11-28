@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { eventually, project, startHost } from './host.mjs';
 import { openBrowser } from './chromium.mjs';
 
@@ -45,13 +46,13 @@ test('local owner dashboard opens session terminal while guest and proxied clien
   });
 
   // 1. Proxied / tunnelled requests to localhost are denied by backend even with owner token.
-  const proxiedHealth = await (await host.request('/api/health', {
+  const proxiedHealth = await (await host.request('/api/v1/health', {
     headers: { 'x-forwarded-for': '203.0.113.42' },
   })).json();
   assert.equal(proxiedHealth.isLocal, false);
   assert.equal(proxiedHealth.canOpenTerminal, false);
 
-  const proxiedOpen = await host.request(`/api/sessions/${encodeURIComponent(host.key)}/terminal`, {
+  const proxiedOpen = await host.request(`/api/v1/sessions/${encodeURIComponent(host.key)}/terminal`, {
     headers: { 'cf-connecting-ip': '203.0.113.42' },
     body: {},
   });
@@ -77,7 +78,7 @@ test('local owner dashboard opens session terminal while guest and proxied clien
       'guest rendered session',
     );
     assert.equal(await browser.evaluate("Boolean(document.querySelector('.conv-term'))"), false);
-    const denied = await browser.evaluate(`fetch(${JSON.stringify(`/api/sessions/${encodeURIComponent(host.key)}/terminal`)}, {
+    const denied = await browser.evaluate(`fetch(${JSON.stringify(`/api/v1/sessions/${encodeURIComponent(host.key)}/terminal`)}, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'content-type': 'application/json' },
@@ -88,9 +89,9 @@ test('local owner dashboard opens session terminal while guest and proxied clien
 
   // 3. Owner configures Baton permission/model/effort, opens local dashboard, clicks button, and verifies CLI flags.
   await t.test('owner clicks local terminal button and launches session resume with Baton settings', { timeout: 35000 }, async (subtest) => {
-    assert.equal((await host.request('/api/permission', { body: { agent: 'claude', mode: 'bypass' } })).status, 200);
-    assert.equal((await host.request(`/api/sessions/${encodeURIComponent(host.key)}/model`, { body: { model: 'claude-sonnet-4-6' } })).status, 200);
-    assert.equal((await host.request(`/api/sessions/${encodeURIComponent(host.key)}/effort`, { body: { effort: 'high' } })).status, 200);
+    assert.equal((await host.request('/api/v1/permission', { method: 'PATCH', body: { agent: 'claude', mode: 'bypass' } })).status, 200);
+    assert.equal((await host.request(`/api/v1/sessions/${encodeURIComponent(host.key)}/model`, { method: 'PATCH', body: { model: 'claude-sonnet-4-6' } })).status, 200);
+    assert.equal((await host.request(`/api/v1/sessions/${encodeURIComponent(host.key)}/effort`, { method: 'PATCH', body: { effort: 'high' } })).status, 200);
 
     const browser = await openBrowser(subtest, host.root, false);
     const code = await host.codeFor('owner');
@@ -150,14 +151,21 @@ test('local owner dashboard opens session terminal while guest and proxied clien
       'terminal opened toast',
     );
 
-    const auditPath = path.join(host.state, 'audit.log');
+    const dbPath = path.join(host.state, 'baton.db');
     await eventually(() => {
-      if (!fs.existsSync(auditPath)) return false;
-      const raw = fs.readFileSync(auditPath, 'utf8');
-      return raw.includes('"open_terminal"')
-        && raw.includes('"permissionMode":"bypass"')
-        && raw.includes('"model":"claude-sonnet-4-6"')
-        && raw.includes('"effort":"high"');
+      if (!fs.existsSync(dbPath)) return false;
+      const db = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const rows = db.prepare("SELECT payload_json FROM audit WHERE type = 'open_terminal'").all();
+        return rows.some((row) => {
+          const raw = String(row.payload_json ?? '');
+          return raw.includes('"permissionMode":"bypass"')
+            && raw.includes('"model":"claude-sonnet-4-6"')
+            && raw.includes('"effort":"high"');
+        });
+      } finally {
+        db.close();
+      }
     }, 5000, 'open_terminal audit record with settings');
   });
 });

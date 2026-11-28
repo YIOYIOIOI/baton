@@ -18,7 +18,7 @@ function assertId(id) {
 // 「字母数字点横线下划线」并封顶长度：真实模型名
 // （claude-sonnet-4-5-20250929、gpt-5-codex、o3）都在这个集合内，
 // 而空格、引号、分号、反引号、& | > 一个都进不来。
-const MODEL = /^[A-Za-z0-9._-]{1,64}$/;
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** 空值放行并返回 null（= 不传 --model，用 agent 自己的默认）；非法值抛。 */
 export function assertModel(model) {

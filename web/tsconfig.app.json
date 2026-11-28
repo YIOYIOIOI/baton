@@ -10,6 +10,12 @@
 
     /* Bundler mode */
     "moduleResolution": "bundler",
+    "paths": {
+      "@baton/protocol": ["../packages/protocol/index.d.ts"],
+      "@baton/tokens": ["../packages/tokens/index.d.ts"],
+      "@baton/i18n": ["../packages/i18n/index.d.ts"],
+      "@baton/client-core": ["../packages/client-core/index.d.ts"]
+    },
     "allowImportingTsExtensions": true,
     "verbatimModuleSyntax": true,
     "moduleDetection": "force",

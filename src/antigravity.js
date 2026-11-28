@@ -4,6 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeEvent } from './events.js';
+import { recordUnknownRecord } from './infra/diagnostics.js';
+
+const KNOWN_AG_TYPES = new Set([
+  'USER_INPUT', 'PLANNER_RESPONSE', 'GENERIC', 'ERROR_MESSAGE', 'CHECKPOINT', 'SYSTEM_MESSAGE',
+  'TASK_BOUNDARY', 'NOTIFY_USER', 'EPHEMERAL_MESSAGE', 'VIEW_FILE', 'CODE_ACKNOWLEDGEMENT', 'CONVERSATION_SUMMARY',
+]);
 
 export const GEMINI_ROOT = path.join(os.homedir(), '.gemini');
 export const ANTIGRAVITY_PRODUCTS = ['antigravity', 'antigravity-cli', 'antigravity-ide'];
@@ -79,7 +85,7 @@ export function antigravityApp({ root = GEMINI_ROOT, directories = ['', ...ANTIG
 
     let db;
     try {
-      db = new DatabaseSync(resolved, { open: true, readOnly: true });
+      db = new DatabaseSync(resolved, { open: true, readOnly: true, timeout: 1000 });
       const query = `
         SELECT conversation_id, title, workspace_uris, project_id, status,
                not_fully_idle, nesting_depth, killed, parent_conversation_id, last_modified_time
@@ -351,6 +357,11 @@ export function antigravityEvents(records) {
       if (/\b(?:cancelled by user|interrupted by user|request interrupted)\b/i.test(content)) {
         out.push(makeEvent({ id: `${anchor}#0`, ts, role: 'system', kind: 'interrupt', text: '这一轮被打断' }));
       }
+      return;
+    }
+
+    if (r.type && !KNOWN_AG_TYPES.has(r.type)) {
+      recordUnknownRecord('antigravity', r.type);
     }
   });
   return out;

@@ -1,0 +1,7 @@
+{"type":"session_meta","timestamp":"2026-10-01T10:00:00.000Z","payload":{"id":"22222222-2222-4222-8222-222222222222","cwd":"/home/demo/proj","thread_source":"user","cli_version":"0.164.0"}}
+{"type":"response_item","timestamp":"2026-10-01T10:00:01.000Z","ordinal":1,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Run tests"}]}}
+{"type":"response_item","timestamp":"2026-10-01T10:00:02.000Z","ordinal":2,"payload":{"type":"reasoning","summary":[{"text":"Checking test command"}]}}
+{"type":"response_item","timestamp":"2026-10-01T10:00:03.000Z","ordinal":3,"payload":{"type":"function_call","name":"shell_command","call_id":"call_1","arguments":"{\"command\":\"npm test\"}"}}
+{"type":"response_item","timestamp":"2026-10-01T10:00:04.000Z","ordinal":4,"payload":{"type":"function_call_output","call_id":"call_1","output":"Exit code: 0\nAll tests passed"}}
+{"type":"response_item","timestamp":"2026-10-01T10:00:05.000Z","ordinal":5,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"All tests pass."}]}}
+{"type":"event_msg","timestamp":"2026-10-01T10:00:06.000Z","ordinal":6,"payload":{"type":"task_complete","last_agent_message":"All tests pass."}}

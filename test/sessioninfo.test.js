@@ -7,6 +7,7 @@ import {
   applyPlan, applyClaude, applyCodex, emptyState, readSessionInfo, fileEdits, gitBranch, clearInfoCache,
 } from '../src/sessioninfo.js';
 import { startTurn } from '../src/runtime/turns.js';
+import { tmpDir } from './helpers.js';
 
 /*
   2026-11-10：会话页右侧「信息」窗格。Claude Desktop 那个窗格画的是它注入给 agent 的工具留下的
@@ -116,10 +117,9 @@ test('gitBranch：普通仓库读 HEAD；worktree 的 .git 是文件，顺着 gi
 });
 
 test('startTurn：轮次记录带上发出去的那句话，客户端据此先把消息摆出来', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'baton-turn-'));
+  const dir = tmpDir('baton-turn-');
   const t = startTurn({ key: 'claude:k', turnId: 't1', agent: 'claude', prompt: '继续' }, { dir, now: 5 });
   assert.equal(t.prompt, '继续');
   const none = startTurn({ key: 'claude:k2', turnId: 't2', agent: 'claude' }, { dir, now: 5 });
   assert.equal('prompt' in none, false);
-  fs.rmSync(dir, { recursive: true, force: true });
 });

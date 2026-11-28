@@ -9,6 +9,69 @@
   background: var(--bg-page);
 }
 
+.set.is-embedded {
+  background: transparent;
+}
+
+.set.is-embedded .set-inner {
+  padding: 20px 22px 32px;
+}
+
+.set-btn.is-primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.set-btn.is-primary:hover {
+  background: color-mix(in srgb, var(--accent) 88%, #000);
+}
+
+.set-row-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.set-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.set-input {
+  flex: 1;
+  min-width: 0;
+  padding: 7px 11px;
+  border: 1px solid var(--bd-strong);
+  border-radius: 9px;
+  background: var(--bg-sunken);
+  color: var(--tx-primary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.set-input:focus {
+  border-color: var(--accent);
+}
+
+.set-update-bar {
+  margin-top: 8px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+  max-width: 260px;
+}
+
+.set-update-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 160ms ease;
+}
+
 .set-inner {
   max-width: 880px;
   margin: 0 auto;

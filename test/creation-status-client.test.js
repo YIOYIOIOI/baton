@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { watchCreation } from '../app/src/api/creationStatus.ts';
 
 const turnId = 'local-creation';
-const receipt = { turnId, statusUrl: '/api/session-creations/' + turnId };
+const receipt = { turnId, statusUrl: '/api/v1/creations/' + turnId };
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 test('新建页仅轮询原回执，临时离线和未确认均不重投，确认后停止查询', async (t) => {
@@ -47,7 +47,7 @@ test('授权失效、确定失败或地址与回执不符时停止该次轮询',
   for (const scenario of ['failed', 'denied', 'different']) {
     const outcomes = [];
     let reads = 0;
-    const stop = watchCreation(scenario === 'different' ? { ...receipt, statusUrl: '/api/session-creations/other' } : receipt, async () => {
+    const stop = watchCreation(scenario === 'different' ? { ...receipt, statusUrl: '/api/v1/creations/other' } : receipt, async () => {
       reads++;
       if (scenario === 'denied') throw Object.assign(new Error(), { status: 404 });
       return { turnId, status: 'failed', error: '未派发' };

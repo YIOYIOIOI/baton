@@ -44,13 +44,13 @@ test('未知的新建回执可跨正常关机查询，接管者只观察，身�
   async function daemon() {
     const child = start(['--import', pathToFileURL(path.join(import.meta.dirname, '../fixtures/graceful-daemon-signal.mjs')).href,
       path.join(project, 'src/cli.js'), 'start', '--port', String(port)]);
-    await eventually(async () => { try { return (await fetch(base + '/api/health', { headers })).ok; } catch { return false; } });
+    await eventually(async () => { try { return (await fetch(base + '/api/v1/health', { headers })).ok; } catch { return false; } });
     return child;
   }
   const first = await daemon();
   const text = '恢复观察之前的桌面新建';
   async function create(message) {
-    const accepted = await fetch(base + '/api/sessions', {
+    const accepted = await fetch(base + '/api/v1/sessions', {
       method: 'POST', headers, body: JSON.stringify({ agent: 'antigravity', cwd: workspace, message }), signal: AbortSignal.timeout(10_000),
     });
     assert.equal(accepted.status, 202);
@@ -71,7 +71,7 @@ test('未知的新建回执可跨正常关机查询，接管者只观察，身�
       { step_index: 0, type: 'USER_INPUT', content: prompt },
       { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', content: '宿主完成', output_tokens: 6 },
     ]);
-    const db = new DatabaseSync(path.join(gemini, 'conversation_summaries.db'));
+    const db = new DatabaseSync(path.join(gemini, 'conversation_summaries.db'), { timeout: 5000 });
     try {
       db.exec('CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id TEXT PRIMARY KEY, title, workspace_uris, project_id, status, not_fully_idle, nesting_depth, killed, parent_conversation_id, last_modified_time)');
       db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, 0, 0, 0, NULL, ?)').run(
@@ -92,14 +92,37 @@ test('未知的新建回执可跨正常关机查询，接管者只观察，身�
   const id = 'interrupted', prefix = 'antigravity/brain/' + id + '/.system_generated/logs/';
   const keyFor = (file) => 'antigravity:' + Buffer.from(prefix + file).toString('base64url');
   const compact = keyFor('transcript.jsonl'), full = keyFor('transcript_full.jsonl');
-  const receiptFile = path.join(root, 'session-creations', interrupted.turnId + '.json');
-  const inflight = JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
-  fs.writeFileSync(receiptFile, JSON.stringify({ ...inflight, reservation: { directory: 'antigravity', sessionId: id } }));
-  const compactRun = path.join(root, 'runs', encodeURIComponent(compact), interrupted.turnId + '.json');
-  fs.mkdirSync(path.dirname(compactRun), { recursive: true });
-  fs.writeFileSync(compactRun, JSON.stringify({ key: compact, turnId: interrupted.turnId, agent: 'antigravity', prompt: interruptedText,
-    status: 'running', startedAt: inflight.startedAt, ownerId: inflight.ownerId, canStop: false,
-    monitor: { conversationId: id, directory: 'antigravity', baselineStep: -1, userStep: 0, sawRunning: true, awaitingIdle: false } }));
+  const dbPath = path.join(root, 'baton.db');
+  const readCreationRow = (turnId) => {
+    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+    try { return db.prepare('SELECT * FROM creations WHERE id = ?').get(turnId); } finally { db.close(); }
+  };
+  const readTurnRow = (sessionKey, turnId) => {
+    const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+    try { return db.prepare('SELECT * FROM turns WHERE session_key = ? AND id = ?').get(sessionKey, turnId); } finally { db.close(); }
+  };
+  {
+    const db = new DatabaseSync(dbPath, { timeout: 5000 });
+    try {
+      const inflight = db.prepare('SELECT * FROM creations WHERE id = ?').get(interrupted.turnId);
+      const ev = inflight.evidence_json ? JSON.parse(String(inflight.evidence_json)) : {};
+      ev.reservation = { directory: 'antigravity', sessionId: id };
+      db.prepare('UPDATE creations SET evidence_json = ? WHERE id = ?').run(JSON.stringify(ev), interrupted.turnId);
+      db.prepare(`
+        INSERT INTO turns (
+          id, session_key, agent, principal_id, state, sub_state, derived,
+          owner_epoch, can_stop, prompt, evidence_json, event_count, started_at
+        ) VALUES (?, ?, 'antigravity', 'owner', 'running', 'monitored', 0, ?, 0, ?, ?, 0, ?)
+      `).run(
+        interrupted.turnId,
+        compact,
+        inflight.owner_id ?? null,
+        interruptedText,
+        JSON.stringify({ monitor: { conversationId: id, directory: 'antigravity', baselineStep: -1, userStep: 0, sawRunning: true, awaitingIdle: false } }),
+        Number(inflight.created_at),
+      );
+    } finally { db.close(); }
+  }
   publish(id, workspace, interruptedText, 'transcript_full.jsonl');
   await daemon();
   assert.equal((await status()).status, 'unconfirmed');
@@ -107,18 +130,18 @@ test('未知的新建回执可跨正常关机查询，接管者只观察，身�
   const bound = await eventually(async () => { const value = await status(); return value.key ? value : null; });
   assert.equal(bound.turnId, receipt.turnId);
   assert.equal(bound.sessionId, 'recovered');
-  const runFile = path.join(root, 'runs', encodeURIComponent(bound.key), receipt.turnId + '.json');
   const run = await eventually(() => {
-    const record = JSON.parse(fs.readFileSync(runFile, 'utf8'));
-    return record.status === 'ok' && record;
+    const record = readTurnRow(bound.key, receipt.turnId);
+    return record?.state === 'ended' && record?.outcome === 'ok' && record;
   });
-  assert.equal(run.tokens.output, 6);
+  assert.equal(JSON.parse(String(run.tokens_json)).output, 6);
   await eventually(async () => (await status(interrupted)).key === full);
-  assert.equal(JSON.parse(fs.readFileSync(receiptFile, 'utf8')).key, compact);
-  const original = JSON.parse(fs.readFileSync(compactRun, 'utf8'));
-  assert.equal(original.status, 'ok');
-  assert.equal(original.tokens.output, 6);
-  assert.equal(fs.existsSync(path.join(root, 'runs', encodeURIComponent(full), interrupted.turnId + '.json')), false);
+  assert.equal(readCreationRow(interrupted.turnId).session_key, compact);
+  const original = readTurnRow(compact, interrupted.turnId);
+  assert.equal(original.state, 'ended');
+  assert.equal(original.outcome, 'ok');
+  assert.equal(JSON.parse(String(original.tokens_json)).output, 6);
+  assert.equal(readTurnRow(full, interrupted.turnId), undefined);
   assert.deepEqual((await Promise.all(ambiguous.map(status))).map((r) => r.status), ['unconfirmed', 'unconfirmed']);
   assert.equal(fs.readFileSync(path.join(workspace, 'dispatch-count'), 'utf8'), '1111');
 });

@@ -73,6 +73,17 @@ npm run setup
 npm start
 ```
 
+### Option C — Windows Native Desktop GUI (`.exe`)
+
+On Windows 10/11 (with Node.js `>= 24`), build ultra-lightweight native WebView2 executables (System Tray resident mode at ~15 MB RAM, automatic local Owner sign-in, native QR pairing & Host Control Center):
+
+```powershell
+npm run desktop:build
+# Outputs dist/desktop/Baton-Portable.exe (single-file green exe) and dist/desktop/Baton-Setup.exe (installer)
+```
+
+See [`desktop/README.md`](desktop/README.md) for flags (`--tray`, `--baton-dir`, `--silent`) and architecture details.
+
 ### First-Time Verification & Pairing
 
 ```bash

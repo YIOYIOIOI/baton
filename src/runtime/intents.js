@@ -1,51 +1,20 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import crypto from 'node:crypto';
 import { BATON_DIR } from '../config.js';
 import { endTurn, listTurns } from './turns.js';
-
-// 控制指令作用于持久目标，不是内存句柄（spec §12 原则 5）。
-// 「停止」= 写一条落盘的意图，执行侧消费并回写——守护进程重启也不会丢。
-
-const intentsDir = (dir) => path.join(dir, 'intents');
+import { getStoreRepos } from '../infra/store/repos.js';
 
 export function writeIntent({ key, type, turnId }, { dir = BATON_DIR, now = Date.now() } = {}) {
-  const d = intentsDir(dir);
-  fs.mkdirSync(d, { recursive: true });
-  const id = crypto.randomUUID();
-  const file = path.join(d, `${id}.json`);
-  fs.writeFileSync(file, JSON.stringify({ id, key, type, turnId, createdAt: now }));
-  return file;
+  return getStoreRepos(dir).intents.write({ key, type, turnId }, { now }).id;
 }
 
 export function pendingIntents({ dir = BATON_DIR } = {}) {
-  let names;
-  try {
-    names = fs.readdirSync(intentsDir(dir)).filter((n) => n.endsWith('.json'));
-  } catch {
-    return [];
-  }
-  const out = [];
-  for (const n of names) {
-    try {
-      out.push(JSON.parse(fs.readFileSync(path.join(intentsDir(dir), n), 'utf8')));
-    } catch {
-      // 坏文件跳过
-    }
-  }
-  return out.sort((a, b) => a.createdAt - b.createdAt);
+  return getStoreRepos(dir).intents.pending();
 }
 
-export function consumeIntent(intent, { dir = BATON_DIR } = {}) {
-  try {
-    fs.unlinkSync(path.join(intentsDir(dir), `${intent.id}.json`));
-  } catch {
-    // 已被清掉
-  }
+export function consumeIntent(intent, { dir = BATON_DIR, now = Date.now() } = {}) {
+  const id = typeof intent === 'string' ? intent : intent?.id;
+  if (id) getStoreRepos(dir).intents.consume(id, { now });
 }
 
-// 守护进程启动时调用：停止意图指向的进程若已不在，该轮就判 aborted，
-// 否则它会以 running 状态永远挂着——那正是「永远 Thinking」的另一种成因。
 /** @param {{ dir?: string, isAlive: (turnId: string, turn?: any) => boolean, now?: number }} opts */
 export function reconcileOrphans({ dir = BATON_DIR, isAlive, now = Date.now() }) {
   const fixed = [];
@@ -64,7 +33,7 @@ export function reconcileOrphans({ dir = BATON_DIR, isAlive, now = Date.now() })
         eventCount: turn.eventCount,
       }, { dir, now }));
     }
-    consumeIntent(intent, { dir });
+    consumeIntent(intent, { dir, now });
   }
   return fixed;
 }

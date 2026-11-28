@@ -9,10 +9,18 @@
  * 不索取就拿不到，HttpOnly 对这条路径才仍然作数。
  */
 
-import { getBrowserLock } from '../../app/src/store/browserSession';
-import { isSendAccepted } from '../../app/src/api/types';
+import {
+  getBrowserLock,
+  isSendAccepted,
+  readSseV1Frames,
+  type CreationStatus,
+  type SseV1Frame,
+  type TranscriptCursor,
+} from '@baton/client-core';
+import type { AgentCapabilities, CapabilitiesResponse, QueueItemView, SessionSnapshot, TurnView } from '@baton/protocol';
 import { t } from './i18n';
-import type { CreationStatus } from '../../app/src/api/creationStatus';
+
+export type { AgentCapabilities, CapabilitiesResponse, CreationStatus, QueueItemView, SessionSnapshot, SseV1Frame, TranscriptCursor, TurnView };
 
 /** 后端的统一错误体：`{ error: { code, message, fix } }`。`fix` 是给人看的下一步。 */
 export class ApiError extends Error {
@@ -31,7 +39,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  if (getBrowserLock() && path !== '/api/pair') throw new ApiError(401, 'locked', 'HTTP 401', '');
+  if (getBrowserLock() && path !== '/api/v1/pair') throw new ApiError(401, 'locked', 'HTTP 401', '');
   let res: Response;
   try {
     res = await fetch(path, {
@@ -47,10 +55,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.status === 204) return undefined as T;
 
   const body = await res.json().catch(() => null);
-  if (getBrowserLock() && path !== '/api/pair') throw new ApiError(401, 'locked', 'HTTP 401', '');
+  if (getBrowserLock() && path !== '/api/v1/pair') throw new ApiError(401, 'locked', 'HTTP 401', '');
 
   if (!res.ok) {
-    if (res.status === 401 && !path.startsWith('/api/pair') && typeof window !== 'undefined') {
+    if (res.status === 401 && !path.startsWith('/api/v1/pair') && typeof window !== 'undefined') {
       const cur = window.location.pathname;
       if (cur !== '/welcome' && cur !== '/pair') {
         window.location.assign('/welcome');
@@ -75,42 +83,44 @@ export const CODE_LENGTH = 12;
 export const api = {
   /** 配对。成功后服务端下发 HttpOnly cookie，之后的请求自动带上。 */
   pair: (code: string) =>
-    request<{ ok: true; deviceId?: string }>('/api/pair', {
+    request<{ ok: true; deviceId?: string }>('/api/v1/pair', {
       method: 'POST',
       body: JSON.stringify({ code }),
     }),
 
-  sessions: () => request<SessionList>('/api/sessions'),
+  sessions: () => request<SessionList>('/api/v1/sessions'),
 
   /**
    * `allowSend` 是**调用者自己的有效值**（服务端按身份合成），
    * 用来决定「新建文件夹」这类写磁盘的动作要不要禁用。
    */
-  health: () => request<Health>('/api/health'),
+  health: () => request<Health>('/api/v1/health'),
+
+  /** Negotiated server, principal, and per-adapter capabilities (P11). */
+  capabilities: () => request<CapabilitiesResponse>('/api/v1/capabilities'),
 
   /** Connected devices visible to the caller. */
-  devices: () => request<{ devices: DeviceItem[] }>('/api/devices'),
+  devices: () => request<{ devices: DeviceItem[] }>('/api/v1/devices'),
 
   /** Revoke a connected device immediately. */
   revokeDevice: (deviceId: string) =>
-    request<{ ok: true; revoked: true; self: boolean }>('/api/devices/revoke', {
-      method: 'POST',
-      body: JSON.stringify({ deviceId }),
+    request<{ ok: true; revoked: true; self: boolean }>(`/api/v1/devices/${enc(deviceId)}`, {
+      method: 'DELETE',
     }),
 
   /** Mint a one-time pairing code and QR SVG (owner only). */
   mintPairQr: (forId?: string) =>
-    request<PairQrResult>('/api/pair/qr', {
+    request<PairQrResult>('/api/v1/pair/qr', {
       method: 'POST',
       body: JSON.stringify(forId ? { for: forId } : {}),
     }),
 
   /** Downloadable Markdown session transcript URL. */
-  exportUrl: (key: string) => `/api/sessions/${enc(key)}/export`,
+  exportUrl: (key: string) => `/api/v1/sessions/${enc(key)}/export`,
 
   /** Open this session in a local interactive terminal on the host (local owner dashboard only). */
   openTerminal: (key: string) =>
-    request<OpenTerminalResult>(`/api/sessions/${enc(key)}/terminal`, {
+    request<OpenTerminalResult>(`/api/v1/sessions/${enc(key)}/terminal`, {
       method: 'POST',
       body: '{}',
     }),
@@ -120,50 +130,50 @@ export const api = {
    * 访客拿到自己的工作区根。起点页面直接打这个，**不要自己拼盘符**。
    */
   dirs: (path?: string | null) =>
-    request<DirPage>(`/api/dirs${path ? `?path=${enc(path)}` : ''}`),
+    request<DirPage>(`/api/v1/dirs${path ? `?path=${enc(path)}` : ''}`),
 
   /** 递归建目录。归在 allowSend 之下——它往 owner 的磁盘上写东西。 */
   mkdir: (path: string) =>
-    request<{ path: string; created: boolean }>('/api/dirs', {
+    request<{ path: string; created: boolean }>('/api/v1/dirs', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    }),
+
+  /** 在本机文件管理器打开目录（仅限本机 owner）。 */
+  openDir: (path: string) =>
+    request<{ ok: true; path: string }>('/api/v1/dirs/open', {
       method: 'POST',
       body: JSON.stringify({ path }),
     }),
 
   /**
    * 一页事件。**一页之内按 offset 升序（旧→新）**，`nextBefore` 指向更早的一页，
-   * 所以首屏拿到的就是最新的一段，往上滚才翻旧的——正是聊天视图要的语义（实测）。
+   * 也支持 `?after=<fileId>:<offset>` 断线正向补齐（§9.3）。
    */
-  events: (key: string, opts: { before?: number | null; limit?: number } = {}) => {
+  events: (key: string, opts: { before?: number | null; after?: string | null; limit?: number } = {}) => {
     const q = new URLSearchParams();
-    if (opts.before != null) q.set('before', String(opts.before));
+    if (opts.after) q.set('after', opts.after);
+    else if (opts.before != null) q.set('before', String(opts.before));
     q.set('limit', String(opts.limit ?? 60));
-    return request<EventPage>(`/api/sessions/${enc(key)}/events?${q}`);
+    return request<EventPage>(`/api/v1/sessions/${enc(key)}/events?${q}`);
   },
 
-  state: (key: string) => request<SessionState>(`/api/sessions/${enc(key)}/state`),
+  eventsAfter: (key: string, after: string, limit = 200) => {
+    const q = new URLSearchParams({ after, limit: String(limit) });
+    return request<EventPage>(`/api/v1/sessions/${enc(key)}/events?${q}`);
+  },
 
-  /**
-   * 被截断内容的全文，按 [from, to) 分段取。
-   *
-   * `offset` 必须原样回传事件自带的那个字段——没有它服务端就得全文件扫描，
-   * 而 transcript 实测能到 175 MB（后端的错误提示原话）。
-   *
-   * 事件 id 形如 `<锚点>#<块序号>`，`#` 在 URL 里是片段分隔符，
-   * 必须编码成 %23——encodeURIComponent 已经做了。
-   */
+  state: (key: string) => request<SessionState>(`/api/v1/sessions/${enc(key)}/state`),
+
   eventFull: (key: string, eventId: string, o: { offset: number; from?: number; to?: number }) => {
     const q = new URLSearchParams({ offset: String(o.offset) });
     if (o.from != null) q.set('from', String(o.from));
     if (o.to != null) q.set('to', String(o.to));
-    return request<FullChunk>(`/api/sessions/${enc(key)}/events/${enc(eventId)}/full?${q}`);
+    return request<FullChunk>(`/api/v1/sessions/${enc(key)}/events/${enc(eventId)}/full?${q}`);
   },
 
-  /**
-   * 送信。后端要求 config.allowSend === true，否则 403 send_disabled。
-   * `when`：'auto' 正在跑就排队；'interrupt' 插队——停下正在跑的这一轮，这条第一个发（handlers/turns.js）
-   */
   send: async (key: string, message: string, fork: boolean, when: 'auto' | 'interrupt', requestId: string) => {
-    const receipt = await request<{ queued: boolean; turnId?: string; queueId?: string } | null>(`/api/sessions/${enc(key)}/send`, {
+    const receipt = await request<{ queued: boolean; turnId?: string; queueId?: string } | null>(`/api/v1/sessions/${enc(key)}/messages`, {
       method: 'POST',
       body: JSON.stringify({ message, fork, when, requestId }),
     });
@@ -173,167 +183,168 @@ export const api = {
     return receipt;
   },
 
-  /** 撤回排着还没发出去的那一条。已经发出去了会回 404，如实说 */
   cancelQueued: (key: string, id: string) =>
-    request<{ cancelled: true; id: string; text: string }>(`/api/sessions/${enc(key)}/queue/cancel`, {
-      method: 'POST',
-      body: JSON.stringify({ id }),
+    request<{ cancelled: true; id: string; text: string }>(`/api/v1/sessions/${enc(key)}/queue/${enc(id)}`, {
+      method: 'DELETE',
     }),
 
   promoteQueued: (key: string, id: string) =>
-    request<{ queued: boolean; queueId: string; turnId?: string }>(`/api/sessions/${enc(key)}/queue/promote`, {
+    request<{ queued: boolean; queueId: string; turnId?: string }>(`/api/v1/sessions/${enc(key)}/queue/${enc(id)}/promote`, {
       method: 'POST',
-      body: JSON.stringify({ id }),
+      body: '{}',
     }),
 
-  /**
-   * 传文件。**body 是原始字节，不是 JSON 也不是 multipart**——base64 进 JSON 要多背
-   * 33% 的体积，而这条路上跑的是手机流量（后端 routes.js 的原话）。文件名走 query。
-   *
-   * 上限 20 MB。同名会自动加后缀，不会覆盖别人的文件。
-   *
-   * **agent 认的是路径，不是附件。** 传完要把返回的 `relative` 写进消息里，
-   * 否则文件躺在磁盘上没人会去读它。
-   */
-  /**
-   * 输入框里打 `/` 弹出来的命令表（服务端 src/agent/commands.js）。`probe` 为真时，
-   * 记录里没有就让服务端起一次探针（约 4 秒）；不带就只回记录里的
-   */
   commands: (key: string, probe = false) =>
-    request<SlashList>(`/api/sessions/${enc(key)}/commands${probe ? '?probe=1' : ''}`),
+    request<SlashList>(`/api/v1/sessions/${enc(key)}/commands${probe ? '?probe=1' : ''}`),
 
-  /**
-   * 设目标 / 清目标（服务端 handlers/goal.js）。Claude 变成一条 /goal 消息；Codex 走它自己的目标，
-   * 设完立刻开工。返回和 send 一样的 { turnId, queued }
-   */
   setGoal: (key: string, objective: string) =>
-    request<{ turnId?: string; queued?: boolean }>(`/api/sessions/${enc(key)}/goal`, { method: 'POST', body: JSON.stringify({ objective }) }),
+    request<{ turnId?: string; queued?: boolean }>(`/api/v1/sessions/${enc(key)}/goal`, { method: 'POST', body: JSON.stringify({ objective }) }),
   clearGoal: (key: string) =>
-    request<{ turnId?: string; cleared?: boolean }>(`/api/sessions/${enc(key)}/goal`, { method: 'POST', body: JSON.stringify({ clear: true }) }),
+    request<{ turnId?: string; cleared?: boolean }>(`/api/v1/sessions/${enc(key)}/goal`, { method: 'POST', body: JSON.stringify({ clear: true }) }),
 
-  /** 会话页右侧「信息」窗格（服务端 src/sessioninfo.js） */
-  info: (key: string) => request<SessionInfo>(`/api/sessions/${enc(key)}/info`),
-  /** 某个文件在这个会话里的每一次改动 */
+  info: (key: string) => request<SessionInfo>(`/api/v1/sessions/${enc(key)}/info`),
   fileEdits: (key: string, file: string) =>
-    request<{ file: string; edits: FileEdit[] }>(`/api/sessions/${enc(key)}/info?file=${enc(file)}`),
+    request<{ file: string; edits: FileEdit[] }>(`/api/v1/sessions/${enc(key)}/info?file=${enc(file)}`),
 
-  /** 列会话工作目录里的一层。`path` 相对工作目录，空串就是根。 */
   files: (key: string, path = '') =>
-    request<FileListing>(`/api/sessions/${enc(key)}/files?path=${enc(path)}`),
+    request<FileListing>(`/api/v1/sessions/${enc(key)}/files?path=${enc(path)}`),
 
-  /**
-   * 下载地址。**直接挂到 `<a href>` 上就行**——网页端凭据走 HttpOnly cookie，
-   * 同源请求浏览器自己带上；服务端又给了 `Content-Disposition: attachment`，
-   * 所以点了就是下载、文件名也对。不用先 fetch 成 blob（那是手机端才需要的，
-   * 因为它带的是 Bearer 头而 `<a>` 不带自定义头）。
-   */
   fileUrl: (key: string, path: string) =>
-    `/api/sessions/${enc(key)}/file?path=${enc(path)}`,
+    `/api/v1/sessions/${enc(key)}/file?path=${enc(path)}`,
 
-  /**
-   * 传上去的文件读回来的地址，**给 `<img src>` 用**。
-   *
-   * 和 `fileUrl` 是两条：那条是文件浏览器的下载口，带
-   * `Content-Disposition: attachment`；这条返回可展示的上传文件。
-   * 缩略图每次向服务端重新鉴权。
-   *
-   * 网页端凭据走 HttpOnly cookie，同源请求浏览器自己带上，所以直接丢进
-   * `src` 就行——不像手机端要拿 Bearer 头、得先 fetch 成 blob。
-   *
-   * 只吃**叶子名**（服务端 `readUpload` 走的是 safeName，不认目录），
-   * 所以调用方要把 `.baton-uploads/x.png` 里的 `x.png` 取出来再传进来。
-   */
   uploadUrl: (key: string, name: string) =>
-    `/api/sessions/${enc(key)}/upload?name=${enc(name)}`,
+    `/api/v1/sessions/${enc(key)}/uploads/${enc(name)}`,
 
-  /**
-   * 传到一个**工作目录**而不是一个会话。新建页靠它：那一刻会话还不存在。
-   * 服务端那条端点的授权判据与「能不能在这个目录建会话」逐条相同。
-   */
   uploadToCwd: (cwd: string, name: string, data: Blob) =>
-    request<Upload>(`/api/uploads?cwd=${enc(cwd)}&name=${enc(name)}`, {
+    request<Upload>(`/api/v1/uploads?cwd=${enc(cwd)}&name=${enc(name)}`, {
       method: 'POST',
       headers: { 'content-type': 'application/octet-stream' },
       body: data,
     }),
 
   upload: (key: string, name: string, data: Blob) =>
-    request<Upload>(`/api/sessions/${enc(key)}/upload?name=${enc(name)}`, {
+    request<Upload>(`/api/v1/sessions/${enc(key)}/uploads?name=${enc(name)}`, {
       method: 'POST',
       body: data,
-      // 覆盖掉 request() 默认给 body 加的 application/json——这条路上是裸字节
       headers: { 'content-type': 'application/octet-stream' },
     }),
 
   stop: (key: string, turnId: string) =>
-    request<{ stopped: boolean; stopping?: boolean; note?: string }>(`/api/sessions/${enc(key)}/stop`, {
+    request<{ stopped: boolean; stopping?: boolean; note?: string }>(`/api/v1/sessions/${enc(key)}/turns/${enc(turnId)}/stop`, {
       method: 'POST',
-      body: JSON.stringify({ turnId }),
+      body: '{}',
     }),
 
-  models: (refresh = false) => request<Models>(`/api/models${refresh ? '?refresh=1' : ''}`),
+  models: (refresh = false) => request<Models>(`/api/v1/models${refresh ? '?refresh=1' : ''}`),
 
-  /** 权限档位。**一次返回两个 agent**——切 agent 时不该闪一帧旧值（见后端抬头）。 */
-  permission: () => request<Permission>('/api/permission'),
+  permission: () => request<Permission>('/api/v1/permission'),
 
-  /** 两个 agent 的套餐额度（服务端 src/usage.js）。owner 专属；refresh 跳过服务端 60 秒缓存 */
-  usage: (refresh = false) => request<Usage>(`/api/usage${refresh ? '?refresh=1' : ''}`),
+  usage: (refresh = false) => request<Usage>(`/api/v1/usage${refresh ? '?refresh=1' : ''}`),
 
-  /** 改权限档位。owner 专属，访客得 403 `not_owner`。 */
   setPermission: (agent: Agent, mode: string) =>
-    request<Permission>('/api/permission', {
-      method: 'POST',
+    request<Permission>('/api/v1/permission', {
+      method: 'PATCH',
       body: JSON.stringify({ agent, mode }),
     }),
 
-  /**
-   * 换模型。落在**会话**上而不是设备上：两台设备必须看到同一个选择。
-   * 正在跑的那一轮改不了（进程起来时就定死了），响应的 `appliesTo` 会说明。
-   */
-  setModel: (key: string, model: string | null) =>
-    request<{ model: string | null; appliesTo: 'now' | 'next'; note: string | null }>(
-      `/api/sessions/${enc(key)}/model`,
-      { method: 'POST', body: JSON.stringify({ model }) },
+  setModel: (key: string, model: string | null, explicit = true) =>
+    request<{ model: string | null; modelExplicit?: boolean; appliesTo: 'now' | 'next'; note: string | null }>(
+      `/api/v1/sessions/${enc(key)}/model`,
+      { method: 'PATCH', body: JSON.stringify({ model, explicit }) },
     ),
 
-  /** 思考强度。与模型并列、同样落在会话上，但**独立端点**——合并会误清另一个。 */
-  setEffort: (key: string, effort: string | null) =>
-    request<{ effort: string | null }>(`/api/sessions/${enc(key)}/effort`, {
-      method: 'POST',
-      body: JSON.stringify({ effort }),
+  setEffort: (key: string, effort: string | null, explicit = true) =>
+    request<{ effort: string | null; effortExplicit?: boolean }>(`/api/v1/sessions/${enc(key)}/effort`, {
+      method: 'PATCH',
+      body: JSON.stringify({ effort, explicit }),
     }),
 
-  /**
-   * 建会话。**服务端要求 message 非空**（`empty_message` 400），所以「先开一个空
-   * 会话、进去再说」这件事客户端做不到。
-   *
-   * `effort` 后端一直收（routes.js 把 `body.effort` 传给 createSession），
-   * 只是这里原来没写进类型，于是新建时选的强度悄悄丢掉了。
-   */
+  setArchived: (key: string, archived: boolean) =>
+    request<{ key: string; archived: boolean }>(`/api/v1/sessions/${enc(key)}/archive`, {
+      method: 'PATCH',
+      body: JSON.stringify({ archived }),
+    }),
+
   creationStatus: (url: string, signal: AbortSignal) => request<CreationStatus>(url, { signal }),
   createSession: (input: {
     agent: Agent; cwd: string; message: string;
     model?: string | null; effort?: string | null;
   }) =>
-    request<Created>('/api/sessions', {
+    request<Created>('/api/v1/sessions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  answer: (key: string, input: { askId: string; picked: string[]; free: string | null }) =>
+    request<{ ok: true }>(`/api/v1/sessions/${enc(key)}/answer`, {
       method: 'POST',
       body: JSON.stringify(input),
     }),
 
   /**
-   * 答一道 agent 正在等的选择题。
-   *
-   * `askId` 必带：断线期间这一轮可能已经超时又开了新的题，手上那张卡未必是
-   * 现在等的那道。服务端对不上就回 409，不会把答案安到另一个问题上。
+   * Fetch-based SSE v1 stream (`GET /api/v1/sessions/:key/stream`) supporting
+   * `Last-Event-ID`, `: ping` heartbeat observation, and clean abort on unmount.
    */
-  answer: (key: string, input: { askId: string; picked: string[]; free: string | null }) =>
-    request<{ ok: true }>(`/api/sessions/${enc(key)}/answer`, {
-      method: 'POST',
-      body: JSON.stringify(input),
-    }),
-
-  /** SSE。浏览器原生 EventSource 够用——同源、cookie 自动带上、断线自动重连。 */
-  stream: (key: string, from: number) => new EventSource(`/api/sessions/${enc(key)}/stream?from=${from}`),
+  openStreamV1: (opts: {
+    key: string;
+    lastEventId?: string | null;
+    onFrame: (frame: SseV1Frame) => void;
+    onHeartbeat?: () => void;
+    onId?: (id: string) => void;
+    onError?: (err: ApiError) => void;
+  }): (() => void) => {
+    const controller = new AbortController();
+    let closed = false;
+    (async () => {
+      try {
+        if (getBrowserLock()) {
+          throw new ApiError(401, 'locked', 'HTTP 401', '');
+        }
+        const headers: Record<string, string> = { Accept: 'text/event-stream' };
+        if (opts.lastEventId) headers['Last-Event-ID'] = opts.lastEventId;
+        const res = await fetch(`/api/v1/sessions/${enc(opts.key)}/stream`, {
+          credentials: 'same-origin',
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          if (res.status === 401 && typeof window !== 'undefined') {
+            const cur = window.location.pathname;
+            if (cur !== '/welcome' && cur !== '/pair') window.location.assign('/welcome');
+          }
+          const body = await res.json().catch(() => null);
+          const e = body?.error;
+          throw new ApiError(
+            res.status,
+            e?.code ?? 'stream_error',
+            e?.message ?? `实时流连接失败（${res.status}）。`,
+            e?.fix ?? '稍后自动重连。',
+          );
+        }
+        if (!res.body) {
+          throw new ApiError(0, 'stream_empty', '实时流不可用。', '刷新页面重试。');
+        }
+        for await (const frame of readSseV1Frames(res.body, opts.onHeartbeat, opts.onId)) {
+          if (closed) return;
+          opts.onFrame(frame);
+        }
+        if (!closed) {
+          opts.onError?.(new ApiError(0, 'stream_closed', '实时连接已断开。', '正在重连…'));
+        }
+      } catch (e) {
+        if (closed || controller.signal.aborted) return;
+        opts.onError?.(
+          e instanceof ApiError
+            ? e
+            : new ApiError(0, 'offline', '连不上这台电脑。', '正在尝试重连…'),
+        );
+      }
+    })();
+    return () => {
+      closed = true;
+      controller.abort();
+    };
+  },
 };
 
 const enc = encodeURIComponent;
@@ -405,7 +416,14 @@ export type Ev =
   /** /goal 的进度。text 是目标条件；met = 达成了，否则是检查没过、agent 被打回去接着干 */
   | (Base & { kind: 'goal'; text: string; goal: { met: boolean; reason: string | null; status?: string } });
 
-export type EventPage = { events: Ev[]; nextBefore: number | null; endOffset: number };
+export type EventPage = {
+  events: Ev[];
+  nextBefore: number | null;
+  endOffset?: number;
+  cursor?: TranscriptCursor | null;
+  hasMore?: boolean;
+  gap?: boolean;
+};
 
 /** 全文的一段。实测单条能到 17 万字，所以一定要分段，不能整块塞进 DOM。 */
 export type FullChunk = {
@@ -421,6 +439,7 @@ export type Turn = { turnId: string; status: 'running' | string; startedAt: numb
 
 export type SessionState = {
   running: boolean;
+  host?: 'idle' | 'busy' | 'waiting' | null;
   latestTurn: Turn | null;
   queued: { id: string; text: string; queuedAt: number }[];
   lastEventTs: string | null;
@@ -432,6 +451,11 @@ export type SessionState = {
   model: string | null;
   /** 同上，null = 没选过 */
   effort: string | null;
+  /** 从 agent 会话记录/注册表读出的上次实际模型与强度 */
+  detectedModel?: string | null;
+  detectedEffort?: string | null;
+  modelExplicit?: boolean;
+  effortExplicit?: boolean;
   agent: Agent;
   /**
    * agent 现在正等着人答的那道选择题。null = 没有。
@@ -648,7 +672,7 @@ export type Member = {
    * 一个是等它干完，一个是它在等你。老服务端没有这个字段。
    */
   waiting?: boolean;
-  /** Whether this session can be resumed in a local CLI terminal (`claude`, `codex`, `agy` CLI). */
+  /** Whether this session can be resumed in a local CLI terminal (`claude`, `codex`, `agy`). */
   supportsTerminal?: boolean;
 };
 

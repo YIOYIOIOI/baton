@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const MAX_PENDING_CHECKS = 24;
 const CHECK_TIMEOUT_MS = 10_000;
+const WORKER_WARMUP_MS = 20_000;
 const MAX_WINDOWS_FALLBACKS = 2;
 const busy = () => Object.assign(new Error('文件校验繁忙。'), { code: 'FILE_CHECK_BUSY' });
 const unavailable = () => Object.assign(new Error('系统无法核实文件句柄。'), { code: 'FILE_CHECK_UNAVAILABLE' });
@@ -66,8 +67,10 @@ function windowsIdentity(full, info, pwsh) {
       if (!active) timer.unref();
     }
     const replies = createInterface({ input: child.stdout });
+    let ready = false;
     replies.on('error', stop);
     replies.on('line', (line) => {
+      ready = true;
       const job = pending.shift();
       if (!job) { stop(); return; }
       if (line === '?') job.resolve(null);
@@ -81,7 +84,8 @@ function windowsIdentity(full, info, pwsh) {
       child, pwsh, stop,
       check(name, expected) {
         return new Promise((resolve, reject) => {
-          pending.push({ expected, resolve, reject, deadline: Date.now() + CHECK_TIMEOUT_MS });
+          const timeoutMs = ready ? CHECK_TIMEOUT_MS : WORKER_WARMUP_MS;
+          pending.push({ expected, resolve, reject, deadline: Date.now() + timeoutMs });
           if (pending.length === 1) schedule();
           child.stdin.write(Buffer.from(path.toNamespacedPath(name)).toString('base64') + '\n');
         });
@@ -110,7 +114,6 @@ function acquireFallback(deadline) {
 async function windowsPath(fd, full, info) {
   if (windowsChecks >= MAX_PENDING_CHECKS) throw busy();
   windowsChecks++;
-  const deadline = Date.now() + CHECK_TIMEOUT_MS;
   try {
     const pwsh = windowsFilePwsh().file;
     if (!pwsh) throw unavailable();
@@ -118,6 +121,7 @@ async function windowsPath(fd, full, info) {
       const same = await windowsIdentity(full, info, pwsh);
       if (same !== null) return same;
     }
+    const deadline = Date.now() + WORKER_WARMUP_MS;
     await acquireFallback(deadline);
     try {
       return await inheritedPath(fd, path.toNamespacedPath(full), pwsh, [...windowsArgs, '-InheritedHandle'],

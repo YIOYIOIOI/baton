@@ -1,30 +1,41 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, type FileEdit, type FileStat, type SessionInfo } from './api';
 import { dirTrail } from './sessions';
-import { GOAL_STATE, fmtDuration, goalNeedsYou } from './goal';
 import { useI18n } from './i18n';
 import { Icon } from './Shell';
 import './infopanel.css';
 
+const FILES_COLLAPSED_LIMIT = 5;
+
 export function InfoPanel({
-  sessionKey, info, err, onClose, onClearGoal, onGoalMode, running,
+  open = true, sessionKey, info, err, onClose,
 }: {
+  open?: boolean;
   sessionKey: string;
   info: SessionInfo | null;
   err: string | null;
   onClose: () => void;
-  onClearGoal: () => void;
-  onGoalMode: () => void;
-  running: boolean;
 }) {
   const { t } = useI18n();
-  const [open, setOpen] = useState<string | null>(null);
+  const [openFile, setOpenFile] = useState<string | null>(null);
+  const [filesExpanded, setFilesExpanded] = useState(false);
+
+  useEffect(() => {
+    setFilesExpanded(false);
+    setOpenFile(null);
+  }, [sessionKey]);
 
   const plan = info?.plan ?? null;
   const done = plan ? plan.filter((x) => x.status === 'completed').length : 0;
+  const agentName = info?.agent === 'claude'
+    ? 'Claude Code'
+    : info?.agent === 'antigravity'
+      ? 'Antigravity'
+      : 'Codex';
 
   return (
-    <aside className="info" aria-label={t('info.title')}>
+    <aside className="info" inert={!open} aria-label={t('info.title')}>
+      <div className="info-inner">
       <div className="info-head">
         <span className="info-title">{t('info.title')}</span>
         <button type="button" className="info-x" onClick={onClose} aria-label={t('info.close')} title={t('info.close')}>
@@ -39,46 +50,33 @@ export function InfoPanel({
         {info && (
           <>
             <section className="info-sec">
-              <h3>{t('info.goal')}</h3>
-              {info.goal && !info.goal.met ? (
-                <div className={`goalcard${goalNeedsYou(info.goal.status) ? ' is-warn' : ' is-live'}`}>
-                  <div className="goalcard-top">
-                    <Icon name="target" className="goalcard-ico" />
-                    <span className="goalcard-state">
-                      {info.goal.status && info.goal.status !== 'active'
-                        ? GOAL_STATE[info.goal.status] ?? info.goal.status
-                        : running || info.agent === 'codex' ? t('info.goalActive') : t('info.goalWaitTurn')}
-                    </span>
-                  </div>
-                  <p className="goalcard-cond">{info.goal.condition}</p>
-                  {info.goal.reason && <p className="goalcard-why">{info.goal.reason}</p>}
-                  {(info.goal.tokensUsed ?? 0) > 0 && (
-                    <p className="goalcard-why">
-                      {fmtTokens(info.goal.tokensUsed ?? 0)} tokens{info.goal.tokenBudget ? ` / ${fmtTokens(info.goal.tokenBudget)}` : ''}
-                      {(info.goal.timeUsedSeconds ?? 0) > 0 && ` · ${fmtDuration(info.goal.timeUsedSeconds ?? 0)}`}
-                    </p>
-                  )}
-                  <button type="button" className="info-btn" onClick={onClearGoal}>{t('info.goalClear')}</button>
-                </div>
-              ) : (
-                <>
-                  {info.goal?.met && (
-                    <div className="goalcard is-met">
-                      <div className="goalcard-top">
-                        <span className="goalcard-ok" aria-hidden="true">✓</span>
-                        <span className="goalcard-state">{t('info.goalMet')}</span>
-                      </div>
-                      <p className="goalcard-cond">{info.goal.condition}</p>
-                      {info.goal.reason && <p className="goalcard-why">{info.goal.reason}</p>}
-                    </div>
-                  )}
-                  <button type="button" className="info-btn is-ghost" onClick={onGoalMode}>
-                    <Icon name="target" /> {t('info.goalSet')}
-                  </button>
-                  <p className="info-hint">{t('info.goalHint')}</p>
-                </>
-              )}
+              <h3>{t('info.session')}</h3>
+              <ul className="info-env">
+                <li className="info-env-row">
+                  <Icon name="laptop" className="info-env-ico" />
+                  <span className="info-env-val">
+                    {agentName}
+                    {info.model && <span className="info-env-sub"> · {info.model.name}</span>}
+                  </span>
+                </li>
+                <li className="info-env-row" title={info.cwd ?? undefined}>
+                  <Icon name="folder" className="info-env-ico" />
+                  <span className="info-env-val">{dirTrail(info.cwd)}</span>
+                </li>
+                {info.branch && (
+                  <li className="info-env-row">
+                    <Icon name="branch" className="info-env-ico" />
+                    <span className="info-env-val mono">{info.branch}</span>
+                  </li>
+                )}
+              </ul>
             </section>
+
+            {info.context && (
+              <section className="info-sec">
+                <Context label={t('info.context')} used={info.context.used} window={info.context.window} />
+              </section>
+            )}
 
             {plan && plan.length > 0 && (
               <section className="info-sec">
@@ -105,26 +103,6 @@ export function InfoPanel({
               </section>
             )}
 
-            {info.context && (
-              <section className="info-sec">
-                <h3>{t('info.context')}</h3>
-                <Context used={info.context.used} window={info.context.window} />
-              </section>
-            )}
-
-            <section className="info-sec">
-              <h3>{t('info.session')}</h3>
-              <dl className="info-kv">
-                <dt>Agent</dt><dd>{info.agent === 'claude' ? 'Claude Code' : info.agent === 'antigravity' ? 'Antigravity' : 'Codex'}</dd>
-                {info.model && <><dt>{t('info.model')}</dt><dd>{info.model.name}</dd></>}
-                <dt>{t('info.dir')}</dt><dd>{dirTrail(info.cwd)}</dd>
-                {info.branch && <><dt>{t('info.branch')}</dt><dd className="mono">{info.branch}</dd></>}
-              </dl>
-              <a className="info-btn is-ghost" href={api.exportUrl(sessionKey)} download>
-                {t('info.exportBtn')}
-              </a>
-            </section>
-
             <section className="info-sec">
               <h3>
                 {t('info.files')} {info.fileCount > 0 && <span className="info-count">{info.fileCount}</span>}
@@ -134,21 +112,36 @@ export function InfoPanel({
               ) : info.files.length === 0 ? (
                 <p className="info-dim">{t('info.filesEmpty')}</p>
               ) : (
-                <ul className="files">
-                  {info.files.map((f) => (
-                    <FileRow
-                      key={f.path}
-                      f={f}
-                      open={open === f.path}
-                      onToggle={() => setOpen(open === f.path ? null : f.path)}
-                      sessionKey={sessionKey}
-                    />
-                  ))}
-                </ul>
+                <>
+                  <ul className="files">
+                    {(filesExpanded ? info.files : info.files.slice(0, FILES_COLLAPSED_LIMIT)).map((f) => (
+                      <FileRow
+                        key={f.path}
+                        f={f}
+                        open={openFile === f.path}
+                        onToggle={() => setOpenFile(openFile === f.path ? null : f.path)}
+                        sessionKey={sessionKey}
+                      />
+                    ))}
+                  </ul>
+                  {info.files.length > FILES_COLLAPSED_LIMIT && (
+                    <button
+                      type="button"
+                      className="files-toggle"
+                      aria-expanded={filesExpanded}
+                      onClick={() => setFilesExpanded((v) => !v)}
+                    >
+                      {filesExpanded
+                        ? t('info.filesShowLess')
+                        : t('info.filesShowMore', { n: info.files.length - FILES_COLLAPSED_LIMIT })}
+                    </button>
+                  )}
+                </>
               )}
             </section>
           </>
         )}
+      </div>
       </div>
     </aside>
   );
@@ -160,19 +153,24 @@ function fmtTokens(n: number): string {
   return String(n);
 }
 
-function Context({ used, window }: { used: number; window: number | null }) {
+function Context({ label, used, window }: { label: string; used: number; window: number | null }) {
   const pct = window ? Math.min(100, Math.round((used / window) * 100)) : null;
   return (
     <div className="ctx">
-      {pct !== null && (
-        <div className={`ctx-bar${pct >= 80 ? ' is-high' : ''}`} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-          <span style={{ width: `${pct}%` }} />
-        </div>
-      )}
+      <div className="ctx-head">
+        <h3>{label}</h3>
+        {pct !== null && (
+          <div className="ctx-meta">
+            <span className="ctx-pct">{pct}%</span>
+            <div className={`ctx-bar${pct >= 80 ? ' is-high' : ''}`} role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+              <span style={{ width: `${pct}%` }} />
+            </div>
+          </div>
+        )}
+      </div>
       <p className="ctx-num">
         {fmtTokens(used)}
         {window ? ` / ${fmtTokens(window)}` : ''} tokens
-        {pct !== null && <span className="info-dim"> · {pct}%</span>}
       </p>
     </div>
   );

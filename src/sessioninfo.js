@@ -5,6 +5,7 @@ import {
   extractGoalCommand, extractSettingsModel, normalizeToolArgs,
 } from './antigravity.js';
 import { displayName } from './agent/catalog.js';
+import { createLruCache } from './cache.js';
 
 /**
  * 会话页右侧「信息」窗格要的东西，从会话文件里读（2026-11-10）。
@@ -295,8 +296,8 @@ export function scanFrom(file, offset, size, onLine, {
   }
 }
 
-/** @type {Map<string, { offset: number, state: ReturnType<typeof emptyState>, mtimeMs: number }>} */
-const cache = new Map();
+/** @type {ReturnType<typeof createLruCache<string, { offset: number, state: ReturnType<typeof emptyState>, mtimeMs: number }>>} */
+const cache = createLruCache();
 
 /**
  * 读出一个会话的信息。
@@ -311,7 +312,8 @@ export function readSessionInfo(member, { windowOf = () => null } = {}) {
   } catch {
     return null;
   }
-  let hit = cache.get(member.file);
+  const fileKey = `${st.dev}:${st.ino}:${member.file}`;
+  let hit = cache.get(fileKey);
   // 文件变小了（被重写过）：从头来
   if (!hit || st.size < hit.offset || (member.agent === 'antigravity' && hit.state.cwd !== (member.cwd ?? null))) {
     hit = { offset: 0, state: emptyState(), mtimeMs: 0 };
@@ -331,7 +333,7 @@ export function readSessionInfo(member, { windowOf = () => null } = {}) {
   });
   hit.offset = end;
   hit.mtimeMs = st.mtimeMs;
-  cache.set(member.file, hit);
+  cache.set(fileKey, hit);
 
   const s = hit.state;
   const context = s.context
@@ -470,4 +472,8 @@ export function gitBranch(cwd) {
 /** 测试用 */
 export function clearInfoCache() {
   cache.clear();
+}
+
+export function infoCacheStats() {
+  return { entries: cache.size, bytes: cache.bytes, evictions: cache.evictions };
 }

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useState } from 'react';
-import { getBrowserLock } from '../../app/src/store/browserSession';
+import { getBrowserLock } from '@baton/client-core';
 import type { Attachment } from './attach';
 import type { SendIntent } from './sendIntent';
 

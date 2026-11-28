@@ -47,3 +47,27 @@ jobs:
           files: ${{ steps.pack.outputs.archive }}
           fail_on_unmatched_files: true
           generate_release_notes: false
+
+  windows-desktop:
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm --prefix web ci
+      - run: npm --prefix app ci
+      - run: npm run desktop:build
+      - run: node --test test/e2e/desktop.test.js
+      - name: Upload Windows Desktop deliverables to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            dist/desktop/Baton-Setup.exe
+            dist/desktop/Baton-Portable.exe
+            dist/desktop/SHA256SUMS.txt
+          fail_on_unmatched_files: true

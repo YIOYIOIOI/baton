@@ -1,5 +1,10 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PACKAGES = path.resolve(__dirname, '../packages');
 
 /**
  * 浏览器端客户端。产物是 web/dist/，由 Baton 后端直接 serve
@@ -28,6 +33,15 @@ export default defineConfig({
   // Shared TypeScript modules also use the web project's compiler settings here.
   tsconfig: './tsconfig.app.json',
   plugins: [react()],
+  resolve: {
+    alias: {
+      '@baton/protocol': path.join(PACKAGES, 'protocol/index.js'),
+      '@baton/tokens/tokens.css': path.join(PACKAGES, 'tokens/tokens.css'),
+      '@baton/tokens': path.join(PACKAGES, 'tokens/index.js'),
+      '@baton/i18n': path.join(PACKAGES, 'i18n/index.js'),
+      '@baton/client-core': path.join(PACKAGES, 'client-core/index.js'),
+    },
+  },
   server: {
     proxy: {
       '/api': {

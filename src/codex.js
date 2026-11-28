@@ -1,5 +1,10 @@
 import { makeEvent } from './events.js';
 import { scanForward } from './jsonl.js';
+import { recordUnknownRecord } from './infra/diagnostics.js';
+
+const KNOWN_CODEX_TYPES = new Set([
+  'session_meta', 'turn_context', 'event_msg', 'response_item', 'compacted', 'ghost_snapshot',
+]);
 
 const PLUGIN_MENTION = /^\s*\[@[^\]]+\]\(plugin:\/\/[^)]*\)\s*/;
 // 合成前言的标签一律小写蛇形或短横线式（environment_context / recommended_plugins / app-context）。
@@ -160,7 +165,10 @@ export function codexEvents(records) {
       }
       return;
     }
-    if (r.type !== 'response_item') return;
+    if (r.type !== 'response_item') {
+      if (r.type && !KNOWN_CODEX_TYPES.has(r.type)) recordUnknownRecord('codex', r.type);
+      return;
+    }
 
     // 人设、暂停、恢复目标：Codex 往会话里写一条给模型看的内部上下文（以 user 角色）
     if (p.type === 'message' && p.role === 'user') {

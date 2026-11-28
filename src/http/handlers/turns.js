@@ -6,17 +6,21 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildClaudeArgs, buildCodexArgs } from '../../agent/args.js';
-import { getModel, getEffort, getDefaultEffort, effectiveEffort } from '../../runtime/prefs.js';
+import { getModel, getEffort, getSessionPref, getDefaultEffort, effectiveEffort } from '../../runtime/prefs.js';
+import { detectSessionConfig } from '../../session-config-detect.js';
 import { getMode } from '../../permission.js';
 import { runProcess } from '../../agent/spawn.js';
+import { killVerifiedOrphan } from '../../agent/childTree.js';
 import { runAntigravityTurn } from '../../agent/antigravityRun.js';
 import { summarizeTurn } from '../../agent/adapt.js';
 import { queueToCodexApp, HANDOFF_NOTE } from '../../agent/codexQueue.js';
 import { readCodexGoal } from '../../agent/codexGoal.js';
 import { missingCredentials, CREDENTIAL_FIX } from '../../agent/preflight.js';
 import { appendAudit } from '../../audit.js';
-import { startTurn, updateTurnControl, registerTurnHandle, liveTurns, endTurn, listTurns, latestTurn } from '../../runtime/turns.js';
-import { beginExecution, finishExecution, isShuttingDown } from '../../runtime/instance.js';
+import { startTurn, updateTurnControl, registerTurnHandle, liveTurns, endTurn, listTurns, latestTurn, ownedProcessAlive, runningKeys } from '../../runtime/turns.js';
+import { emitTurn } from '../../runtime/bus.js';
+import { beginExecution, currentInstanceId, finishExecution, isShuttingDown } from '../../runtime/instance.js';
+import { getStoreRepos } from '../../infra/store/repos.js';
 import { findReceipt } from '../../runtime/receipts.js';
 import { rememberInit } from '../../agent/commands.js';
 import { liveStates } from '../../runtime/live.js';
@@ -55,6 +59,7 @@ function receiptProblem(error) {
  * @property {string} [turnId]
  * @property {any} [config]
  * @property {boolean} [isNew]
+ * @property {boolean} [explicitOverride]
  * @property {(match: any) => boolean} [mayClaimCreation]
  * @property {(o: any) => Promise<any>} [run] 起进程（测试替换）。默认 agent/spawn.js 的 runProcess
  * @property {(o: { threadId: string, text: string }) => Promise<{ id: string }>} [toApp]
@@ -89,7 +94,7 @@ function sessionDirectoryAvailable(cwd) {
 
 /** @param {RunnerOptions} opts */
 export async function defaultRunner({
-  member, message, fork, args, model, effort: initialEffort, isNew = false, onStart, onLine, turnId, config, mayClaimCreation,
+  member, message, fork, args, model, effort: initialEffort, isNew = false, explicitOverride, onStart, onLine, turnId, config, mayClaimCreation,
   run = runProcess, toApp = queueToCodexApp,
   // 目标续跑那种 Baton 自己起的轮次是 false：撞上 App 的锁时不把那句续跑指令塞进 App 的队列，
   // App 开着这个会话就由 App 自己续（见 continueGoal）
@@ -150,7 +155,11 @@ export async function defaultRunner({
       : onLine;
     const r = await run({
       command, args: finalArgs, cwd: member.cwd, message, onStart, onLine: watch,
+      ...(config?.shutdownPolicy === 'detach' ? { detachable: true } : {}),
     });
+    if (r?.detached) {
+      return { ...r, detached: true, summary: null };
+    }
     const summary = summarizeTurn(member.agent, r.lines, r.stderr);
     /*
       Codex App 正开着这个会话、占着写入锁：不报失败，把消息**交给 App**——放进 codex 自己的
@@ -159,8 +168,12 @@ export async function defaultRunner({
       分叉不走这条：分叉是开一个新会话，新会话没有锁的问题。
     */
     if (member.agent === 'codex' && !fork && summary.lockHeld) {
-      // 桌面队列只能传正文。它不支持 Baton 为本轮选的沙箱、模型和思考强度。
-      if (permissionMode !== 'default' || model || effort || getMode('codex') !== 'default') {
+      // 桌面队列只能传正文。只有用户显式覆盖了权限、模型或思考强度时才拦截交接；
+      // 自动沿用原会话上次模型/强度时，桌面 App 原本就在该配置上，可直接交接。
+      const hasExplicitModelOrEffort = explicitOverride !== undefined
+        ? Boolean(explicitOverride)
+        : Boolean(model || effort);
+      if (permissionMode !== 'default' || hasExplicitModelOrEffort || getMode('codex') !== 'default') {
         const error = 'Codex App 正占用这个会话，桌面队列无法应用本轮选定的权限、模型或思考强度。'
           + '请先在 Codex App 中释放会话，再从 Baton 重发。';
         return { ...r, summary: { ...summary, error } };
@@ -349,14 +362,15 @@ export async function sendMessage({
       repo, config, key, turnId: active.turnId, turns: turnsIn,
       reason: '插队：停下这一轮，先发新的那条。',
     });
+    const isStopping = Boolean(stopped.body && 'stopping' in stopped.body && stopped.body.stopping);
     return {
       status: 202,
       body: {
         queued: true,
         queueId: item.id,
-        interrupting: stopped.body?.stopping === true,
+        interrupting: isStopping,
         queueLength: queue.list(key).length,
-        note: stopped.body?.stopping
+        note: isStopping
           ? '正在停下这一轮，停下后马上发这条。'
           : '这一轮不在 Baton 手上、停不下来。这条排在最前面，那一轮一结束就发。',
       },
@@ -411,34 +425,80 @@ export async function sendMessage({
     };
   }
 
-  const turnId = crypto.randomUUID();
-  let position = 0;
-  if (queuedItem) {
-    position = queue.list(key).findIndex((item) => item.id === queuedItem.id);
-    if (position < 0 || (!selectedId && position !== 0)) return { status: 409, body: errorBody('queue_changed', '队列已经变化。', '刷新队列再试。') };
-  }
-  let committed = false;
-  const commit = () => {
-    if (queuedItem) {
-      const removed = selectedId ? queue.remove(key, selectedId, { remember: false }) : queue.takeNext(key, { remember: false });
-      if (removed?.id !== queuedItem.id) throw new Error('排队消息未能取出。');
-    }
-    try { audit({ key, agent: member.agent, message: text, turnId, status: 'started', principal: who }); } catch (error) {
-      if (queuedItem) queue.restore(queuedItem, { position });
+  const useAtomicStore = !turnsIn && !queueIn && audit === appendAudit;
+  let turnId;
+  if (useAtomicStore) {
+    let txResult;
+    try {
+      txResult = getStoreRepos().atomic.acceptTurnOrEnqueue({
+        key,
+        agent: member.agent,
+        principalId: who,
+        principalGeneration,
+        text,
+        fork,
+        request,
+        mode: 'start',
+        queuedItemId: queuedItem?.id ?? null,
+        selectedId,
+        prompt: internal ? null : text,
+        ownerId: currentInstanceId(),
+      });
+    } catch (error) {
+      const problem = receiptProblem(error);
+      if (problem) return problem;
       throw error;
     }
-    committed = true;
-  };
-  // 先把接收方轮次写盘，再移除队首和发布 turn_start。进程意外退出时，两处至少有一处记录。
-  try {
-    turns.start({ key, turnId, agent: member.agent, ...(internal ? {} : { prompt: text }),
-      request, principalId: who, principalGeneration, queueId: queuedItem?.id }, { beforePublish: commit });
-  } catch (error) {
-    const problem = receiptProblem(error);
-    if (problem) return problem;
-    throw error;
+    if (txResult.kind === 'conflict') {
+      return {
+        status: 409,
+        body: errorBody(
+          txResult.code,
+          txResult.code === 'queue_changed' ? '队列已经变化。' : '这条发送标识已经用于不同的消息。',
+          txResult.code === 'queue_changed' ? '刷新队列再试。' : '新消息请使用新的请求标识。',
+        ),
+      };
+    }
+    if (txResult.kind === 'replayed') {
+      return {
+        status: 202,
+        body: txResult.queueId
+          ? { queued: true, queueId: txResult.queueId, replayed: true }
+          : { queued: false, turnId: txResult.turnId, replayed: true },
+      };
+    }
+    turnId = txResult.turn.turnId;
+    runningKeys().add(key);
+    emitTurn(key, 'turn_start', txResult.turn);
+  } else {
+    turnId = crypto.randomUUID();
+    let position = 0;
+    if (queuedItem) {
+      position = queue.list(key).findIndex((item) => item.id === queuedItem.id);
+      if (position < 0 || (!selectedId && position !== 0)) return { status: 409, body: errorBody('queue_changed', '队列已经变化。', '刷新队列再试。') };
+    }
+    let committed = false;
+    const commit = () => {
+      if (queuedItem) {
+        const removed = selectedId ? queue.remove(key, selectedId, { remember: false }) : queue.takeNext(key, { remember: false });
+        if (removed?.id !== queuedItem.id) throw new Error('排队消息未能取出。');
+      }
+      try { audit({ key, agent: member.agent, message: text, turnId, status: 'started', principal: who }); } catch (error) {
+        if (queuedItem) queue.restore(queuedItem, { position });
+        throw error;
+      }
+      committed = true;
+    };
+    try {
+      turns.start({ key, turnId, agent: member.agent, ...(internal ? {} : { prompt: text }),
+        request, principalId: who, principalGeneration, queueId: queuedItem?.id }, { beforePublish: commit });
+    } catch (error) {
+      const problem = receiptProblem(error);
+      if (problem) return problem;
+      throw error;
+    }
+    if (!committed) commit();
   }
-  if (!committed) commit(); // 注入的内存轮次存储可以只实现 start(record)。
 
   const settle = async () => {
     if (isShuttingDown()) return;
@@ -475,16 +535,41 @@ export async function sendMessage({
   };
 
   // 不等待：agent 输出通过 tail-follow 推给客户端，这里只负责发起
-  // 模型取落盘的会话偏好，不取请求体：同一个会话在两台设备上必须是同一个模型。
-  // 没选过就是 null——不传 --model，交给 agent 自己的默认。
+  // 模型取落盘的会话偏好；若未显式设置，对 Claude/Codex 沿用该会话上一次实际使用的模型与强度
+  // （Antigravity 桌面桥与 ACP session/load 原生记忆会话配置，仅在用户显式覆盖时传入）。
+  const explicitModel = prefs.get(key);
+  let runModel = explicitModel;
+  let runEffort;
+  let hasExplicitOverride;
+  if (!prefsIn && member.agent !== 'antigravity') {
+    const full = getSessionPref(key);
+    hasExplicitOverride = Boolean(full.model || full.effort);
+    if (!full.modelExplicit || !full.effortExplicit) {
+      const detected = detectSessionConfig(member);
+      if (!full.modelExplicit && !runModel && detected.model) runModel = detected.model;
+      if (!full.effortExplicit && !full.effort && detected.effort) runEffort = detected.effort;
+    }
+  }
   beginExecution(turnId);
   (async () => runner({
-    member, message: text, fork, model: prefs.get(key), turnId, config,
+    member,
+    message: text,
+    fork,
+    model: runModel,
+    ...(runEffort !== undefined ? { effort: runEffort } : {}),
+    ...(hasExplicitOverride !== undefined ? { explicitOverride: hasExplicitOverride } : {}),
+    turnId,
+    config,
     onStart: (h) => registerTurnHandle(key, turnId, h),
     handoff: !internal,
   }))()
     .then((r) => {
       liveTurns.delete(turnId);
+      if (r?.detached) {
+        // shutdownPolicy === 'detach': leave turn in running state so the next daemon startup recovers it via adapter.runner.recover().
+        audit({ key, agent: member.agent, message: '', turnId, status: 'detached', principal: who });
+        return;
+      }
       const s = r.summary ?? {};
       // 每一轮都有终态记录（spec §12）——包括「有 token 却零消息」这种异常
       const rec = turns.end({
@@ -553,7 +638,7 @@ export async function continueGoal({ repo, config, principal, principalOf = null
     repo, config, principal, key, message: GOAL_CONTINUE, internal: true, goalOf, ...deps,
     principalOf: resolver,
   });
-  return r.status === 202 && r.body?.queued !== true;
+  return r.status === 202 && !(r.body && 'queued' in r.body && r.body.queued === true);
 }
 
 /** 按会话数连续自动续了几轮。人发一条就清零。保险丝：守护进程重启后没有在跑的轮次，也就不会再续 */
@@ -660,7 +745,7 @@ export async function reconcileQueues({
     }
     if (lookup ? lookup.status !== 'present' : !repo.getSession(key)) continue;
     const r = await drainQueue({ repo, config, key, principalOf, runner, audit, env, live, turns, queue });
-    if (r?.status === 202 && r.body?.queued === false) resumed.push({ key, sent: 1 });
+    if (r?.status === 202 && r.body && 'queued' in r.body && r.body.queued === false) resumed.push({ key, sent: 1 });
   }
   return resumed;
 }
@@ -732,7 +817,8 @@ export async function promoteQueued({ repo, config, principal, principalOf = nul
   const active = turns.latest(key);
   if (active?.status === 'running') {
     const handle = liveTurns.get(active.turnId);
-    if (active.canStop === false || handle?.canStop === false || typeof handle?.kill !== 'function') {
+    const orphanStoppable = !handle && active.canStop !== false && Number.isInteger(active.childPid) && Boolean(active.childStarted);
+    if (active.canStop === false || handle?.canStop === false || (!orphanStoppable && typeof handle?.kill !== 'function')) {
       return { status: 409, body: errorBody('stop_unavailable', active.canStop === false || handle?.canStop === false
         ? MONITOR_ONLY_NOTE : '当前轮次没有可用的停止句柄。', '保留原有队列，等待本轮结束。') };
     }
@@ -751,7 +837,8 @@ export async function promoteQueued({ repo, config, principal, principalOf = nul
       if (position) queue.promote(key, id, { position });
       return stopped;
     }
-    return { status: 202, body: { queued: true, queueId: id, interrupting: !!stopped.body?.stopping, note: '消息已在队首，当前轮次结束后发出。' } };
+    const isStopping = Boolean(stopped.body && 'stopping' in stopped.body && stopped.body.stopping);
+    return { status: 202, body: { queued: true, queueId: id, interrupting: isStopping, note: '消息已在队首，当前轮次结束后发出。' } };
   }
   const missing = missingCredentials(member.agent, deps.env ?? process.env);
   if (missing) return { status: 503, body: errorBody('missing_credentials', `缺少 ${missing}，队列已保留。`, CREDENTIAL_FIX) };
@@ -799,7 +886,8 @@ export function watchQueues({
 
 /**
  * @param {{ repo: any, config: any, key: string, turnId: string, reason?: string, intents?: object,
- *   live?: Map<string, { kill?: () => void, canStop?: boolean }>, turns?: object, asks?: object }} opts
+ *   live?: Map<string, { kill?: () => void, canStop?: boolean }>, turns?: object, asks?: object,
+ *   killOrphan?: typeof killVerifiedOrphan, alive?: typeof ownedProcessAlive }} opts
  */
 export function stopTurn({
   repo, config, key, turnId,
@@ -809,8 +897,10 @@ export function stopTurn({
   live = liveTurns,
   turns: turnsIn,
   asks = { pending: pendingAsk, cancel: cancelAsk },
+  killOrphan = killVerifiedOrphan,
+  alive = ownedProcessAlive,
 }) {
-  const turns = { control: updateTurnControl, list: listTurns, ...turnsIn };
+  const turns = { control: updateTurnControl, list: listTurns, end: endTurn, ...turnsIn };
   // 停止会杀进程，和发消息一样是写操作。原来没有这道闸：只读的人也能停掉别人的轮次
   if (config?.allowSend !== true) {
     return {
@@ -857,7 +947,37 @@ export function stopTurn({
     };
   }
 
-  // 没有句柄：可能是别的进程在跑，或进程已退出。意图留在盘上等人消费。
+  // Q6②: 支持直接停止接管回来的孤儿进程（仅当 childPid 与 childStarted 都已记录且核验匹配时）。
+  if (Number.isInteger(turn.childPid) && turn.childPid > 0 && turn.childStarted) {
+    if (!turn.stopReason) {
+      turns.control(key, turnId, { stopReason: reason });
+      if (asks.pending(key)?.turnId === turnId) asks.cancel(key);
+    }
+    const result = killOrphan(turn.childPid, turn);
+    if (result.ok) {
+      intents.write({ key, type: 'stop', turnId });
+      return {
+        status: 202,
+        body: { turnId, stopped: false, stopping: true, note: '已请求停止接管的执行进程，正在等待进程退出。' },
+      };
+    }
+    if (!result.alive && !alive(turn.childPid, turn)) {
+      turns.end({
+        key,
+        turnId,
+        status: 'aborted',
+        error: reason,
+        tokens: turn.tokens,
+        eventCount: turn.eventCount,
+      });
+      return {
+        status: 202,
+        body: { turnId, stopped: true, stopping: false, note: '执行进程已退出，本轮已标记为已停止。' },
+      };
+    }
+  }
+
+  // 没有句柄且没有可核验的孤儿进程身份：意图留在盘上，由运行期恢复循环和启动恢复消费。
   intents.write({ key, type: 'stop', turnId });
   return {
     status: 202,
@@ -865,7 +985,50 @@ export function stopTurn({
       turnId,
       stopped: false,
       note: '停止意图已记录。本进程没有该轮的执行句柄——若进程已退出，'
-        + 'Baton 下次启动时会把它标记为已停止。',
+        + 'Baton 将在恢复检查或下次启动时把它标记为已停止。',
     },
   };
+}
+
+/**
+ * Q6③：恢复流程结束一轮后，与正常结算走同样的出队与推送收尾，不再等 5s watchQueues 且不漏推送。
+ * @param {{ turn: any, repo: any, config: any, principalOf?: ((id: string) => any) | null } & TurnDeps} opts
+ */
+export async function settleRecoveredTurn({
+  turn, repo, config, principalOf = null,
+  runner = defaultRunner, audit = appendAudit, env = process.env,
+  live = liveStates, turns: turnsIn, queue: queueIn, push: pushIn,
+}) {
+  if (!turn?.key || isShuttingDown()) return { drained: false, pushed: false };
+  const turns = { latest: latestTurn, ...turnsIn };
+  const queue = { list: listQueue, ...queueIn };
+  const push = { send: defaultPushSend, ...pushIn };
+  let drained = false;
+  if (turn.status !== 'unconfirmed') {
+    try {
+      const r = await drainQueue({
+        repo, config, key: turn.key, principalOf, runner, audit, env, live, turns: turnsIn, queue: queueIn,
+      });
+      drained = Boolean(r?.status === 202 && r.body && 'queued' in r.body && r.body.queued === false);
+    } catch {
+      // 排空失败不能影响终态记录
+    }
+  }
+  let pushed = false;
+  try {
+    if (!drained && queue.list(turn.key).length === 0 && turns.latest(turn.key)?.status !== 'running') {
+      const who = turn.principalId ?? 'owner';
+      const principal = principalOf ? principalOf(who) : { id: who, roots: null, allowSend: null };
+      if (principal) {
+        const member = repo.getSession(turn.key);
+        if (member) {
+          await push.send({ key: turn.key, member, turn: turns.latest(turn.key) ?? turn, principalId: who, principal });
+          pushed = true;
+        }
+      }
+    }
+  } catch {
+    // 推送失败不影响记录
+  }
+  return { drained, pushed };
 }

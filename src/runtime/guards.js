@@ -10,7 +10,14 @@
  * 状态了，接着跑比退出更危险。它照 Node 的默认打印并退出，由 start-daemon.ps1
  * 的外层循环重新拉起来。
  */
-export function installGuards({ log = (msg) => console.error(msg) } = {}) {
+import { log as structuredLog } from '../infra/log.js';
+
+export function installGuards({
+  log = (msg) => {
+    structuredLog.error('process.unhandled_rejection', { detail: msg });
+    process.stderr.write(`${msg}\n`);
+  },
+} = {}) {
   process.on('unhandledRejection', (/** @type {any} */ reason) => {
     log(`  ⚠ 有个 Promise 被拒绝了却没人处理（已记下，进程继续）：${reason?.stack ?? reason}`);
   });

@@ -28,7 +28,8 @@ test('Pass2 #1 #3 #4: install-autostart decodes URL paths, blocks batch injectio
   assert.throws(() => buildWindowsStartupScript({ host: '127.0.0.1 & calc' }));
 
   const cmd = buildWindowsStartupScript({ port: 4100, host: '127.0.0.1', readOnly: true });
-  assert.match(cmd, /pwsh\.exe/);
+  assert.match(cmd, /wscript\.exe/);
+  assert.match(cmd, /launch-hidden\.vbs/);
   assert.match(cmd, /-Port 4100/);
   assert.match(cmd, /-HostAddr 127\.0\.0\.1/);
   assert.match(cmd, /-ReadOnly/);

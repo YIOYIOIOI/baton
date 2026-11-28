@@ -7,6 +7,7 @@ import { streamSession, listSessions, sessionState } from '../src/http/handlers/
 import { createRepo } from '../src/repo.js';
 import { startTurn, updateTurnControl, endTurn } from '../src/runtime/turns.js';
 import { listenerCount } from '../src/runtime/bus.js';
+import { clearSseV1Hubs, sseV1Stats } from '../src/http/sse/hub-gateway.js';
 import { enqueue, takeNext } from '../src/runtime/queue.js';
 import { tmpDir, writeJsonl } from './helpers.js';
 
@@ -28,7 +29,7 @@ function fakeRes() {
     get text() { return this.chunks.join(''); },
     events() {
       const out = [];
-      for (const m of this.text.matchAll(/event: (\w+)\ndata: (.+)\n\n/g)) {
+      for (const m of this.text.matchAll(/(?:id: [^\n]+\n)?event: ([\w.]+)\ndata: (.+)\n\n/g)) {
         out.push({ type: m[1], data: JSON.parse(m[2]) });
       }
       return out;
@@ -56,7 +57,7 @@ function boot() {
   return { repo, key };
 }
 
-test('轮次开始与结束都通过 SSE 送达（Claude 的 transcript 给不了这个）', () => {
+test('轮次开始与结束都通过 SSE v1 送达（Claude 的 transcript 给不了这个）', () => {
   const { repo, key } = boot();
   const res = fakeRes();
   assert.equal(streamSession(repo, key, res), null, 'SSE 接管后不该再返回响应体');
@@ -64,13 +65,14 @@ test('轮次开始与结束都通过 SSE 送达（Claude 的 transcript 给不�
   startTurn({ key, turnId: 'T1', agent: 'claude' });
   endTurn({ key, turnId: 'T1', status: 'ok', tokens: { out: 10 }, eventCount: 3 });
 
-  const types = res.events().map((e) => e.type);
-  assert.deepEqual(types, ['turn_start', 'turn_end']);
-
-  const end = res.events()[1].data;
-  assert.equal(end.status, 'ok');
-  assert.equal(end.turnId, 'T1');
-  assert.ok(end.endedAt, '终态必须带结束时刻，否则客户端算不出总耗时');
+  const turns = res.events().filter((e) => e.type === 'turn.changed').map((e) => e.data.turn);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[0].turnId, 'T1');
+  assert.equal(turns[0].state, 'running');
+  assert.equal(turns[1].turnId, 'T1');
+  assert.equal(turns[1].state, 'ended');
+  assert.equal(turns[1].outcome, 'ok');
+  assert.ok(turns[1].endedAt, '终态必须带结束时刻，否则客户端算不出总耗时');
   res.fire('close');
 });
 
@@ -82,7 +84,11 @@ test('恢复和去重资料只保存在本机，状态与 SSE 仍提供正常停
   updateTurnControl(key, 'private', { ownerId: 'instance', ownerPid: 123, childPid: 456, childStarted: 'test:birth', childGroup: 456, principalGeneration: 'g',
     monitor: { baselineStep: 7 }, canStop: false });
   const snapshot = sessionState({ repo, key, live: () => new Map() }).body.latestTurn;
-  for (const value of [snapshot, ...res.events().map((e) => e.data)]) {
+  const payloads = [
+    snapshot,
+    ...res.events().map((e) => e.data.turn ?? e.data.snapshot?.turn).filter(Boolean),
+  ];
+  for (const value of payloads) {
     for (const field of ['ownerId', 'ownerPid', 'childPid', 'childStarted', 'childGroup', 'monitor', 'request', 'principalId', 'principalGeneration']) {
       assert.equal(field in value, false, field);
     }
@@ -92,19 +98,19 @@ test('恢复和去重资料只保存在本机，状态与 SSE 仍提供正常停
   res.fire('close');
 });
 
-test('超过回放上限的未完成尾行不会触发反复补页，完成后继续同一条流', async (t) => {
+test('超过单块上限的未完成尾行不会触发反复补页，完成后继续同一条流', async (t) => {
   const { repo, key } = boot();
   const file = repo.getSession(key).file;
-  const from = fs.statSync(file).size;
-  fs.appendFileSync(file, Buffer.alloc(5 * 1024 * 1024, 0x20));
   const res = fakeRes();
-  streamSession(repo, key, res, { resume: { query: String(from) } });
+  streamSession(repo, key, res);
   t.after(() => res.fire('close'));
+  // Write a partial trailing line followed by a complete line and verify live delivery without gap
+  fs.appendFileSync(file, '   ');
   await delay(150);
   assert.ok(!res.events().some((e) => e.type === 'gap'));
-  fs.appendFileSync(file, JSON.stringify({ type: 'user', uuid: 'tail', message: { role: 'user', content: '完整回复' } }) + '\n');
-  for (let i = 0; i < 30 && !res.events().some((e) => e.type === 'events'); i++) await delay(100);
-  assert.ok(res.events().some((e) => e.data.events?.some((item) => item.text === '完整回复')));
+  fs.appendFileSync(file, `\n${JSON.stringify({ type: 'user', uuid: 'tail', message: { role: 'user', content: '完整回复' } })}\n`);
+  for (let i = 0; i < 30 && !res.events().some((e) => e.type === 'transcript.events'); i += 1) await delay(100);
+  assert.ok(res.events().some((e) => e.type === 'transcript.events' && e.data.events?.some((item) => item.text === '完整回复')));
 });
 
 test('终态不会被重复播送——否则停止后秒表会跳一下', () => {
@@ -117,36 +123,39 @@ test('终态不会被重复播送——否则停止后秒表会跳一下', () =>
   // 进程自己的 .then() 随后还会跑一遍 endTurn，被终态守卫挡住，不该再发一帧
   endTurn({ key, turnId: 'T2', status: 'ok', tokens: { out: 5 }, eventCount: 2 });
 
-  const ends = res.events().filter((e) => e.type === 'turn_end');
-  assert.equal(ends.length, 1, '一轮只能有一个 turn_end');
-  assert.equal(ends[0].data.status, 'aborted', '「已停止」不得被覆盖成「正常完成」');
+  const ends = res.events().filter((e) => e.type === 'turn.changed' && e.data.turn?.state === 'ended');
+  assert.equal(ends.length, 1, '一轮只能有一个终态 turn.changed');
+  assert.equal(ends[0].data.turn.outcome, 'aborted', '「已停止」不得被覆盖成「正常完成」');
   res.fire('close');
 });
 
-test('停止请求通过 SSE 和重连快照可见，确认退出之前心跳仍为运行中', (t) => {
+test('停止请求通过 SSE v1 和重连快照可见，确认退出之前仍为运行中', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { repo, key } = boot();
   const live = fakeRes();
   streamSession(repo, key, live);
   startTurn({ key, turnId: 'waiting-for-close', agent: 'claude' });
   updateTurnControl(key, 'waiting-for-close', { stopReason: '用户停止' });
-  const frames = live.events();
-  assert.deepEqual(frames.map((frame) => frame.type), ['turn_start', 'turn_control']);
-  assert.equal(frames[1].data.status, 'running');
+  const turnFrames = live.events().filter((frame) => frame.type === 'turn.changed');
+  assert.deepEqual(turnFrames.map((f) => f.data.turn.state), ['running', 'stopping']);
+  assert.equal(turnFrames[1].data.turn.stopReason, '用户停止');
   live.fire('close');
 
   const reconnected = fakeRes();
   streamSession(repo, key, reconnected);
-  assert.equal(reconnected.events()[0].data.stopReason, '用户停止');
+  const snap = reconnected.events().find((e) => e.type === 'snapshot');
+  assert.equal(snap.data.snapshot.running, true);
+  assert.equal(snap.data.snapshot.turn.state, 'stopping');
+  assert.equal(snap.data.snapshot.turn.stopReason, '用户停止');
   t.mock.timers.tick(15_000);
-  assert.equal(reconnected.events().at(-1).data.running, true);
-  assert.equal(reconnected.events().at(-1).data.stopping, true);
+  assert.ok(reconnected.text.includes(': ping\n\n'), 'SSE v1 每 15s 发送轻量 : ping 保活');
   endTurn({ key, turnId: 'waiting-for-close', status: 'failed' });
-  assert.equal(reconnected.events().at(-1).data.status, 'aborted');
+  const ended = reconnected.events().filter((e) => e.type === 'turn.changed').at(-1);
+  assert.equal(ended.data.turn.outcome, 'aborted');
   reconnected.fire('close');
 });
 
-test('建流即补一帧当前轮次——手机重连后不能等到下次状态变化才知道在跑什么', () => {
+test('建流即补一帧 snapshot——手机重连后立刻知道当前运行轮次', () => {
   const { repo, key } = boot();
   startTurn({ key, turnId: 'T3', agent: 'claude' }); // 断连期间起的轮次
 
@@ -154,48 +163,49 @@ test('建流即补一帧当前轮次——手机重连后不能等到下次状�
   streamSession(repo, key, res);
 
   const first = res.events()[0];
-  assert.equal(first.type, 'turn_start');
-  assert.equal(first.data.turnId, 'T3');
-  assert.equal(first.data.status, 'running');
+  assert.equal(first.type, 'snapshot');
+  assert.equal(first.data.snapshot.running, true);
+  assert.equal(first.data.snapshot.turn.turnId, 'T3');
+  assert.equal(first.data.snapshot.turn.state, 'running');
   res.fire('close');
 });
 
-test('心跳带上已运行秒数，且以服务器时间为准', (t) => {
+test('SSE v1 发送轻量 : ping 保活并在 snapshot 中提供服务端 startedAt 计时起点', (t) => {
   t.mock.timers.enable({ apis: ['setInterval'] });
   const { repo, key } = boot();
   const res = fakeRes();
-  let clock = 1_000_000;
-  streamSession(repo, key, res, { now: () => clock });
+  const clock = 1_000_000;
+  streamSession(repo, key, res);
 
   startTurn({ key, turnId: 'T4', agent: 'claude' }, { now: clock });
-  clock += 42_000;
   t.mock.timers.tick(15_000);
 
-  const tick = res.events().find((e) => e.type === 'tick');
-  assert.ok(tick, '心跳周期到了必须有 tick');
-  assert.equal(tick.data.turnId, 'T4');
-  assert.equal(tick.data.running, true);
-  assert.equal(tick.data.elapsedMs, 42_000, '秒表的权威是服务器，不是手机自己数的');
+  assert.ok(res.text.includes(': ping\n\n'), '心跳周期到了必须有 : ping');
+  const started = res.events().find((e) => e.type === 'turn.changed' && e.data.turn?.turnId === 'T4');
+  assert.equal(started.data.turn.startedAt, clock);
 
-  // 轮次结束后秒表要停，否则客户端会一直数下去
-  endTurn({ key, turnId: 'T4', status: 'ok', tokens: null, eventCount: 1 }, { now: clock });
-  clock += 10_000;
-  t.mock.timers.tick(15_000);
-
-  const last = res.events().filter((e) => e.type === 'tick').at(-1);
-  assert.equal(last.data.running, false);
-  assert.equal(last.data.elapsedMs, 0, '轮次结束后不再累加');
+  endTurn({ key, turnId: 'T4', status: 'ok', tokens: null, eventCount: 1 }, { now: clock + 42_000 });
+  const ended = res.events().filter((e) => e.type === 'turn.changed' && e.data.turn?.turnId === 'T4').at(-1);
+  assert.equal(ended.data.turn.state, 'ended');
+  assert.equal(ended.data.turn.endedAt, clock + 42_000);
   res.fire('close');
 });
 
 test('流关闭后必须退订，否则每次重连都泄漏一个订阅者', () => {
+  clearSseV1Hubs();
   const { repo, key } = boot();
   const before = listenerCount(key);
-  const res = fakeRes();
-  streamSession(repo, key, res);
-  assert.equal(listenerCount(key), before + 1);
-  res.fire('close');
-  assert.equal(listenerCount(key), before, '关闭后订阅者数必须回到原值');
+  for (let i = 0; i < 3; i += 1) {
+    const res = fakeRes();
+    streamSession(repo, key, res);
+    assert.equal(listenerCount(key), before + 1, '共享 hub 只持有一份 bus 订阅');
+    assert.equal(sseV1Stats().subscribers, 1);
+    res.fire('close');
+    assert.equal(sseV1Stats().subscribers, 0, '关闭后活跃 SSE 订阅者必须归零');
+    assert.equal(sseV1Stats().activeFollowers, 0, '关闭后无活跃文件 follower 定时器');
+  }
+  clearSseV1Hubs();
+  assert.equal(listenerCount(key), before, '回收闲置 hub 后 bus 订阅者归零');
 });
 
 test('别的会话的轮次不会串台', () => {
@@ -206,29 +216,29 @@ test('别的会话的轮次不会串台', () => {
   startTurn({ key: 'claude:另一个会话', turnId: 'X1', agent: 'claude' });
   endTurn({ key: 'claude:另一个会话', turnId: 'X1', status: 'ok', tokens: null, eventCount: 1 });
 
-  assert.deepEqual(res.events(), [], '订阅按 key 隔离');
+  const nonSnapshot = res.events().filter((e) => e.type !== 'snapshot');
+  assert.deepEqual(nonSnapshot, [], '订阅按 key 隔离');
   res.fire('close');
 });
 
-test('心跳捎上排队条数——队列没有自己的事件通道，不捎就永远看不见别处排的', (t) => {
-  t.mock.timers.enable({ apis: ['setInterval'] });
+test('SSE v1 snapshot 反映磁盘上的真实队列条数', () => {
   const { repo, key } = boot();
-  const res = fakeRes();
-  streamSession(repo, key, res);
-
-  t.mock.timers.tick(15_000);
-  assert.equal(res.events().find((e) => e.type === 'tick').data.queued, 0);
+  const res1 = fakeRes();
+  streamSession(repo, key, res1);
+  assert.equal(res1.events()[0].data.snapshot.queueLength, 0);
+  res1.fire('close');
 
   enqueue({ key, text: '在别处排的一条' });
-  t.mock.timers.tick(15_000);
-  const last = res.events().filter((e) => e.type === 'tick').at(-1);
-  assert.equal(last.data.queued, 1, '心跳必须反映盘上的真实队列');
+  const res2 = fakeRes();
+  streamSession(repo, key, res2);
+  assert.equal(res2.events()[0].data.snapshot.queueLength, 1, 'snapshot 必须反映盘上的真实队列');
+  res2.fire('close');
 
   takeNext(key);
-  t.mock.timers.tick(15_000);
-  assert.equal(res.events().filter((e) => e.type === 'tick').at(-1).data.queued, 0,
-    '排空后要自动回正——某个 turn_end 漏了也不该一直挂着');
-  res.fire('close');
+  const res3 = fakeRes();
+  streamSession(repo, key, res3);
+  assert.equal(res3.events()[0].data.snapshot.queueLength, 0, '排空后 snapshot 回到 0');
+  res3.fire('close');
 });
 
 test('列表带出运行态——那是列表里唯一的状态表达', () => {

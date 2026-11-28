@@ -6,7 +6,7 @@ import { OWNER, OWNER_ID } from '../src/principals.js';
 import { memoryRevocations } from '../src/revocations.js';
 
 const TOKEN = 'a'.repeat(64);
-const req = (headers = {}, url = '/api/sessions') => ({ headers, url });
+const req = (headers = {}, url = '/api/v1/sessions') => ({ headers, url });
 
 test('未带凭据一律拒绝', () => {
   const a = createAuth({ token: TOKEN });
@@ -66,7 +66,7 @@ test('Authorization: Bearer 也被接受（为 v2 原生客户端留位置）', 
 
 test('query string 里的凭据一律无效', () => {
   const a = createAuth({ token: TOKEN });
-  assert.equal(a.authorize(req({}, `/api/sessions?token=${TOKEN}`)).ok, false,
+  assert.equal(a.authorize(req({}, `/api/v1/sessions?token=${TOKEN}`)).ok, false,
     'token 不得进 query，否则会落 CF 日志与浏览器历史');
 });
 
@@ -128,28 +128,31 @@ const FRIEND = { id: 'friend', name: 'Alice', roots: ['C:\\ws\\friend'], allowSe
 const withGuests = () => createAuth({ token: TOKEN, principals: [OWNER, FRIEND] });
 const cookieValue = (setCookie) => /baton_session=([^;]+)/.exec(setCookie)[1];
 
-test('owner 的旧凭据派生串照样认——现有设备不必重新配对', () => {
-  // 这个值是加 principals 之前就在用的，升级前配过的设备手里都是它。现在新配对
-  // 改发设备凭据，但旧值必须继续有效，否则 owner 的手机、iOS 客户端、PWA
-  // 会在下一次请求时全部 401，而他们不知道为什么。
-  const a = withGuests();
-  const legacy = crypto
-    .createHmac('sha256', TOKEN).update('baton-session-v1').digest('base64url');
-  assert.equal(a.authorize(req({ cookie: `baton_session=${legacy}` })).principal.id, OWNER_ID);
-  assert.equal(a.authorize(req({ authorization: `Bearer ${legacy}` })).principal.id, OWNER_ID);
-});
-
-/* ── 设备凭据与吊销（2026-11-15：解除配对要能作废原生 App 的 bearer） ── */
-
 const legacyOwner = () => crypto
   .createHmac('sha256', TOKEN).update('baton-session-v1').digest('base64url');
 
-test('每次配对发一张不同的设备凭据', () => {
+test('v0.3 拒绝旧版共用凭据与 d1. 设备凭据（§10.2）', () => {
+  const a = withGuests();
+  const legacy = legacyOwner();
+  const legacyGuest = crypto
+    .createHmac('sha256', TOKEN).update('baton-principal-v1:friend').digest('base64url');
+  const d1Id = 'legacydev001';
+  const d1Sig = crypto.createHmac('sha256', TOKEN).update(`baton-device-v1:${OWNER_ID}:${d1Id}`).digest('base64url');
+  const d1 = `d1.${d1Id}.${d1Sig}`;
+  assert.equal(a.authorize(req({ cookie: `baton_session=${legacy}` })).ok, false);
+  assert.equal(a.authorize(req({ authorization: `Bearer ${legacy}` })).ok, false);
+  assert.equal(a.authorize(req({ authorization: `Bearer ${legacyGuest}` })).ok, false);
+  assert.equal(a.authorize(req({ authorization: `Bearer ${d1}` })).ok, false);
+});
+
+/* ── 设备凭据（d2.）与吊销 ── */
+
+test('每次配对发一张不同的 d2 设备凭据', () => {
   const a = createAuth({ token: TOKEN });
   const one = a.verifyPair(a.newPairingCode()).bearer;
   const two = a.verifyPair(a.newPairingCode()).bearer;
   assert.notEqual(one, two);
-  assert.match(one, /^d1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  assert.match(one, /^d2\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   assert.equal(a.authorize(req({ authorization: `Bearer ${one}` })).ok, true);
   assert.equal(a.authorize(req({ authorization: `Bearer ${two}` })).ok, true);
 });
@@ -162,7 +165,6 @@ test('解除后这张设备凭据 cookie 和 bearer 都不认了，别的设备�
   assert.equal(a.authorize(req({ authorization: `Bearer ${gone}` })).ok, false);
   assert.equal(a.authorize(req({ cookie: `baton_session=${gone}` })).ok, false);
   assert.equal(a.authorize(req({ authorization: `Bearer ${kept}` })).ok, true);
-  assert.equal(a.authorize(req({ cookie: `baton_session=${legacyOwner()}` })).ok, true, '旧凭据不受牵连');
   assert.equal(a.authorize(req({ authorization: `Bearer ${TOKEN}` })).ok, true, '本机 token 不受牵连');
 });
 
@@ -170,7 +172,7 @@ test('编出来的设备号作废不了任何东西', () => {
   const a = createAuth({ token: TOKEN });
   const real = a.verifyPair(a.newPairingCode()).bearer;
   const deviceId = real.split('.')[1];
-  assert.equal(a.revoke(req({ authorization: `Bearer d1.${deviceId}.forged` })), 'none');
+  assert.equal(a.revoke(req({ authorization: `Bearer d2.${deviceId}.forged` })), 'none');
   assert.equal(a.authorize(req({ authorization: `Bearer ${real}` })).ok, true);
 });
 
@@ -182,20 +184,21 @@ test('设备凭据换个身份验不过：访客的设备号套不到 owner 头�
   assert.equal(after.authorize(req({ authorization: `Bearer ${guest}` })).ok, false, '删掉身份后设备凭据也失效');
 });
 
-test('旧的共用凭据解除时报 legacy、不作废；本机 token 报 none', () => {
+test('旧共用凭据与本机 token 解除时均报 none 且不受理旧凭据', () => {
   const a = createAuth({ token: TOKEN });
-  assert.equal(a.revoke(req({ cookie: `baton_session=${legacyOwner()}` })), 'legacy');
-  assert.equal(a.authorize(req({ cookie: `baton_session=${legacyOwner()}` })).ok, true);
+  assert.equal(a.revoke(req({ cookie: `baton_session=${legacyOwner()}` })), 'none');
+  assert.equal(a.authorize(req({ cookie: `baton_session=${legacyOwner()}` })).ok, false);
   assert.equal(a.revoke(req({ authorization: `Bearer ${TOKEN}` })), 'none');
   assert.equal(a.revoke(req()), 'none');
 });
 
-test('整个身份的旧凭据可以一起断，新配的设备凭据不受影响', () => {
+test('吊销记录不影响其他有效设备凭据和本机 token', () => {
   const revocations = memoryRevocations();
   const a = createAuth({ token: TOKEN, revocations });
   const fresh = a.verifyPair(a.newPairingCode()).bearer;
-  revocations.revokeLegacy(OWNER_ID);
-  assert.equal(a.authorize(req({ cookie: `baton_session=${legacyOwner()}` })).ok, false);
+  const old = a.verifyPair(a.newPairingCode());
+  revocations.revoke(old.deviceId, OWNER_ID);
+  assert.equal(a.authorize(req({ authorization: `Bearer ${old.bearer}` })).ok, false);
   assert.equal(a.authorize(req({ authorization: `Bearer ${fresh}` })).ok, true);
   assert.equal(a.authorize(req({ authorization: `Bearer ${TOKEN}` })).ok, true);
 });

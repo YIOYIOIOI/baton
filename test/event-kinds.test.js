@@ -37,12 +37,21 @@ const code = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8')
   App 同一天照做：分段在 app/src/api/runs.ts，会话屏只管画。
 */
 const CLIENTS = {
-  web: ['web/src/Conversation.tsx', 'web/src/runs.ts'],
-  app: ['app/src/app/session/[key].tsx', 'app/src/api/runs.ts'],
-  v1: ['src/web/app.js'],
+  web: [
+    'web/src/Conversation.tsx',
+    'web/src/conversation/TurnBlock.tsx',
+    'web/src/conversation/ToolRun.tsx',
+    'web/src/runs.ts',
+    'packages/client-core/runs.js',
+  ],
+  app: [
+    'app/src/app/session/[key].tsx',
+    'app/src/api/runs.ts',
+    'packages/client-core/runs.js',
+  ],
 };
 
-test('每一种事件 kind，三个客户端都认得', () => {
+test('每一种事件 kind，两个客户端都认得', () => {
   for (const kind of EVENT_KINDS) {
     for (const [name, files] of Object.entries(CLIENTS)) {
       const src = files.map(code).join('\n');
@@ -76,6 +85,6 @@ test('中断提示的措辞只在服务端写一份，客户端只显示 ev.text
 });
 
 test('网页端把 turn_end 的 error 当字符串读——服务端给的就是字符串', () => {
-  const src = code('web/src/Conversation.tsx');
+  const src = code('web/src/conversation/TurnBlock.tsx') + '\n' + code('web/src/Conversation.tsx');
   assert.ok(!/ev\.error\.message/.test(src), '读 .message 就永远是「未知原因」');
 });

@@ -4,7 +4,7 @@ import { Handoff } from './Handoff';
 import { useI18n } from './i18n';
 import { setPrefs } from './prefs';
 import { Wordmark } from './Wordmark';
-import { pairBrowser } from '../../app/src/store/browserSession';
+import { pairBrowser } from '@baton/client-core';
 import { Toasts, copyText } from './ui';
 import './door.css';
 import './pair.css';

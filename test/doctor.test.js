@@ -51,8 +51,8 @@ test('Windows doctor reports the host-selected PowerShell 7 used for file downlo
   assert.equal(missing.status, 'warn');
   assert.ok(missing.detail.includes(missingPath));
   assert.match(missing.detail, /missing/i);
-  assert.match(missing.detail, /GET \/api\/sessions\/:key\/file/);
-  assert.match(missing.detail, /GET \/api\/sessions\/:key\/upload/);
+  assert.match(missing.detail, /GET \/api\/v1\/sessions\/:key\/file/);
+  assert.match(missing.detail, /GET \/api\/v1\/sessions\/:key\/uploads\/:name/);
   for (const invalid of ['pwsh.exe', 'C:pwsh.exe', path.join(home, 'powershell.exe'), path.dirname(tool) + '\\..\\tools\\pwsh.exe']) {
     const rejected = await diagnose(invalid);
     assert.equal(rejected.status, 'warn');

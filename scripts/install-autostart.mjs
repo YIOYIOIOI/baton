@@ -134,12 +134,14 @@ export function buildSystemdUnit({
 
 export function buildWindowsStartupScript({
   scriptPath = path.join(REPO_ROOT, 'scripts', 'start-daemon.ps1'),
+  launcherPath = path.join(REPO_ROOT, 'scripts', 'launch-hidden.vbs'),
   port = null,
   host = null,
   readOnly = false,
 } = {}) {
   const rawScript = assertSafeValue('scriptPath', scriptPath);
-  if (/["&|<>^!%`]/.test(rawScript)) {
+  const rawLauncher = assertSafeValue('launcherPath', launcherPath);
+  if (/["&|<>^!%`]/.test(rawScript) || /["&|<>^!%`]/.test(rawLauncher)) {
     throw new Error('Invalid scriptPath: shell metacharacters are not allowed.');
   }
   // Validate port, host, and readOnly uniformly via buildStartArgs.
@@ -152,7 +154,7 @@ export function buildWindowsStartupScript({
   return [
     '@echo off',
     'setlocal',
-    `pwsh.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${rawScript}"${tail}`,
+    `start "" /b wscript.exe //B //NoLogo "${rawLauncher}" --detach --script "${rawScript}"${tail}`,
     '',
   ].join('\r\n');
 }

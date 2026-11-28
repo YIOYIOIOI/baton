@@ -197,15 +197,12 @@ test('eventsForFull 是唯一豁免路径，确实不截断', () => {
 // ── 真实 HTTP：查询参数的语义只有在这一层才是真的 ──
 
 test('走 HTTP 取全文：省略 from/to 时必须返回完整内容', async () => {
-  // 曾经的 bug：URLSearchParams.get('to') 缺参数返回 null，Number(null) === 0，
-  // 于是 slice(0, 0) 返回空串。单测直接传 undefined（Number(undefined) 是 NaN）
-  // 全绿，只有真实请求能暴露。
   await withHttp(async ({ get, key }) => {
-    const page = await (await get(`/api/sessions/${encodeURIComponent(key)}/events?limit=50`)).json();
+    const page = await (await get(`/api/v1/sessions/${encodeURIComponent(key)}/events?limit=50`)).json();
     const ev = page.events.find((e) => e.truncation?.output);
     assert.ok(ev, '夹具里该有被截断的事件');
 
-    const u = `/api/sessions/${encodeURIComponent(key)}/events/${encodeURIComponent(ev.id)}/full`;
+    const u = `/api/v1/sessions/${encodeURIComponent(key)}/events/${encodeURIComponent(ev.id)}/full`;
     const body = await (await get(`${u}?offset=${ev.offset}`)).json();
     assert.equal(body.totalChars, HUGE.length);
     assert.equal(body.text.length, body.totalChars, '省略 to 时必须给全文，不是空串');
@@ -215,10 +212,8 @@ test('走 HTTP 取全文：省略 from/to 时必须返回完整内容', async ()
 });
 
 test('走 HTTP 取全文：省略 offset 必须报 400，而不是从文件开头读', async () => {
-  // 同一个根因：Number(null) === 0 会让「没传 offset」变成「传了 offset=0」，
-  // 校验形同虚设。
   await withHttp(async ({ get, key }) => {
-    const u = `/api/sessions/${encodeURIComponent(key)}/events/${encodeURIComponent('x#0')}/full`;
+    const u = `/api/v1/sessions/${encodeURIComponent(key)}/events/${encodeURIComponent('x#0')}/full`;
     const res = await get(u);
     assert.equal(res.status, 400);
     assert.equal((await res.json()).error.code, 'missing_offset');
@@ -227,9 +222,9 @@ test('走 HTTP 取全文：省略 offset 必须报 400，而不是从文件开�
 
 test('走 HTTP 取全文：区间续取', async () => {
   await withHttp(async ({ get, key }) => {
-    const page = await (await get(`/api/sessions/${encodeURIComponent(key)}/events?limit=50`)).json();
+    const page = await (await get(`/api/v1/sessions/${encodeURIComponent(key)}/events?limit=50`)).json();
     const ev = page.events.find((e) => e.truncation?.output);
-    const u = `/api/sessions/${encodeURIComponent(key)}/events/${encodeURIComponent(ev.id)}/full`;
+    const u = `/api/v1/sessions/${encodeURIComponent(key)}/events/${encodeURIComponent(ev.id)}/full`;
 
     const b = await (await get(`${u}?offset=${ev.offset}&from=0&to=50`)).json();
     assert.equal(b.text.length, 50);
@@ -244,9 +239,9 @@ test('走 HTTP 取全文：区间续取', async () => {
 
 test('所有响应带 X-Baton——客户端要分得清 Baton 与中间设备', async () => {
   await withHttp(async ({ base, get }) => {
-    assert.equal((await get('/api/sessions')).headers.get('x-baton'), '1');
+    assert.equal((await get('/api/v1/sessions')).headers.get('x-baton'), '1');
     assert.equal((await fetch(`${base}/`)).headers.get('x-baton'), '1', '静态资源也要带');
-    const bad = await get('/api/不存在');
+    const bad = await get('/api/v1/不存在');
     assert.equal(bad.headers.get('x-baton'), '1', '404 也要带，否则分不清是 Baton 回的还是中间设备回的');
   });
 });

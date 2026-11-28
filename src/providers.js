@@ -58,6 +58,7 @@ function statRef(agent, root, relPath, providerId, rolloutId, project) {
     project,
     relPath: posixRel,
     file,
+    fileId: `${st.dev}:${st.ino}`,
     size: st.size,
     mtimeMs: st.mtimeMs,
     key: encodeKey(agent, posixRel),

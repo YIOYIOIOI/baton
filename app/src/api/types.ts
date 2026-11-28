@@ -5,6 +5,26 @@
  * 客户端与后端同仓就是为了这个：契约变更必须能在一个提交里看见。
  */
 
+import { isSendAccepted } from '@baton/client-core';
+import type {
+  AgentCapabilities,
+  CapabilitiesResponse,
+  QueueItemView,
+  SessionSnapshot,
+  TranscriptCursor,
+  TurnView,
+} from '@baton/protocol';
+
+export { isSendAccepted };
+export type {
+  AgentCapabilities,
+  CapabilitiesResponse,
+  QueueItemView,
+  SessionSnapshot,
+  TranscriptCursor,
+  TurnView,
+};
+
 export type Agent = 'claude' | 'codex' | 'antigravity';
 
 /** 输入框 `/` 菜单里的一项（2026-11-11）。inline：能不能写在句子中间 */
@@ -268,6 +288,9 @@ export type EventPage = {
   events: BatonEvent[];
   endOffset: number;
   nextBefore: number | null; // null = 已到最早
+  cursor?: TranscriptCursor | null;
+  hasMore?: boolean;
+  gap?: boolean;
 };
 
 export type EventFull = {
@@ -287,7 +310,7 @@ export type EventFull = {
  * 把它并进 failed 就等于丢掉了唯一能说清「刚才到底发生了什么」的信息。
  */
 /** handoff：Codex App 开着这个会话、占着写入锁，消息交给了 App 排队（服务端 agent/codexQueue.js） */
-export type TurnStatus = 'running' | 'ok' | 'failed' | 'anomaly' | 'aborted' | 'handoff' | 'unconfirmed';
+export type TurnStatus = 'running' | 'ok' | 'failed' | 'anomaly' | 'aborted' | 'handoff' | 'unconfirmed' | 'interrupted' | 'detached';
 
 export type Turn = {
   key: string;
@@ -479,13 +502,6 @@ export type SendQueued = {
 
 export type SendResult = SendAccepted | SendQueued;
 
-export function isSendAccepted(value: unknown): boolean {
-  if (!value || typeof value !== 'object') return false;
-  const receipt = value as Record<string, unknown>;
-  const id = receipt.queued === true ? receipt.queueId : receipt.queued === false ? receipt.turnId : null;
-  return typeof id === 'string' && id.trim().length > 0;
-}
-
 // ── SSE ────────────────────────────────────────
 
 /** 心跳。queued 捎在这里：队列没有自己的事件通道，且每 15 秒自我纠偏一次。 */
@@ -499,19 +515,24 @@ export type Tick = {
 };
 
 export type StreamFrame =
+  // SSE v1 canonical frames (§9.3)
+  | { type: 'snapshot'; data: { v?: 1; seq?: number; snapshot?: SessionSnapshot } & Partial<SessionSnapshot> }
+  | { type: 'transcript.events'; data: { v?: 1; seq?: number; cursor?: TranscriptCursor; events: BatonEvent[] } }
+  | { type: 'turn.changed'; data: { v?: 1; seq?: number; turn: TurnView | null } }
+  | { type: 'queue.changed'; data: { v?: 1; seq?: number; queueLength: number; queued: QueuedMessage[] } }
+  | { type: 'ask.opened'; data: { v?: 1; seq?: number; ask: PendingAsk } }
+  | { type: 'ask.closed'; data: { v?: 1; seq?: number; askId: string | null; reason?: string } }
+  | { type: 'host.changed'; data: { v?: 1; seq?: number; host?: 'idle' | 'busy' | 'waiting' | 'unknown'; state?: 'idle' | 'busy' | 'waiting' | 'unknown' } }
+  | { type: 'session.superseded'; data: { v?: 1; seq?: number; successorKey?: string | null; newKey?: string | null } }
+  | { type: 'resync'; data: { v?: 1; seq?: number; reason?: string; snapshot?: SessionSnapshot } }
+  | { type: 'gap'; data: { from?: number; droppedBefore?: number; resumeCursor?: TranscriptCursor | null } }
+  // Compatibility frame shapes used in unit tests
   | { type: 'events'; data: { events: BatonEvent[] } }
   | { type: 'turn_start'; data: Turn }
   | { type: 'turn_control'; data: Turn }
   | { type: 'turn_end'; data: Turn }
   | { type: 'tick'; data: Tick }
-  /**
-   * 断线太久，服务端只补回了上限之内的那一段，**中间还缺一块**。
-   * 闷着补一半、装作补全了，比少补更糟——所以它会明说。
-   */
-  | { type: 'gap'; data: { from: number; droppedBefore: number } }
-  /** agent 出了一道选择题，而且正停在那儿等回答 */
   | { type: 'ask'; data: PendingAsk }
-  /** 那道题结束了：答了、超时了、或这一轮被停了 */
   | { type: 'ask_end'; data: { askId: string; key: string; reason: string } };
 
 // ── 错误 ────────────────────────────────────────

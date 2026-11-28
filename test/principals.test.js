@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createHmac } from 'node:crypto';
 import { createAuth } from '../src/http/auth.js';
 import { loadPrincipals, ensureRoots, OWNER_ID } from '../src/principals.js';
+import { closeStore } from '../src/infra/store/db.js';
 import { scopeRepo } from '../src/scope.js';
 import { tmpDir } from './helpers.js';
 
@@ -87,7 +88,7 @@ test('访客配置格式或权限类型有误时说明位置并拒绝该授权',
   }
 });
 
-test('守护进程保留升级时的合法访客，删除重建、换人或显式轮换会同时作废两种旧凭据', () => {
+test('守护进程保留同代访客设备凭据，拒绝旧共用凭据，删除重建、换人或显式轮换会作废设备凭据', () => {
   const dir = tmpDir();
   const root = tmpDir();
   const token = 'g'.repeat(64);
@@ -98,23 +99,23 @@ test('守护进程保留升级时的合法访客，删除重建、换人或显�
   const pair = (a) => a.verifyPair(a.newPairingCode('friend')).bearer;
   const allowed = (a, value) => a.authorize({ headers: { authorization: `Bearer ${value}` } }).ok;
   configure([guest]);
-  const preUpgrade = pair(authFor());
   const shared = createHmac('sha256', token).update('baton-principal-v1:friend').digest('base64url');
   const migrated = boot();
   const newDevice = pair(migrated);
   const outstanding = migrated.newPairingCode('friend');
-  for (const value of [preUpgrade, shared, newDevice]) assert.equal(allowed(boot(), value), true);
+  assert.equal(allowed(boot(), shared), false, 'v0.3 不再接受旧共用凭据');
+  assert.equal(allowed(boot(), newDevice), true);
   configure([]);
   execFileSync(process.execPath, ['--input-type=module', '-e',
     "import {loadPrincipals} from './src/principals.js'; const r = loadPrincipals({dir:process.env.BATON_DIR, manageGenerations:true}); if(r.errors.length) process.exitCode=1"],
   { env: { ...process.env, BATON_DIR: dir, CODEX_HOME: path.join(dir, 'synthetic-codex'), CLAUDE_CONFIG_DIR: path.join(dir, 'synthetic-claude') } });
-  assert.equal(allowed(migrated, preUpgrade), false, '先前已启动的守护进程也会读到另一个进程的吊销');
+  assert.equal(allowed(migrated, newDevice), false, '先前已启动的守护进程也会读到另一个进程的吊销');
   assert.equal(migrated.verifyPair(outstanding).ok, false);
   assert.equal(migrated.principalOf('friend'), null);
-  assert.equal(allowed(boot(), preUpgrade), false);
+  assert.equal(allowed(boot(), newDevice), false);
   configure([guest]);
   const replacement = boot();
-  for (const value of [preUpgrade, shared, newDevice]) assert.equal(allowed(replacement, value), false);
+  for (const value of [shared, newDevice]) assert.equal(allowed(replacement, value), false);
   const second = pair(replacement);
   configure([{ ...guest, allowSend: false }]);
   assert.equal(allowed(boot(), second), true, '同一人的只读权限调整保持登录');
@@ -126,9 +127,12 @@ test('守护进程保留升级时的合法访客，删除重建、换人或显�
   configure([{ ...guest, name: 'Second', credentialVersion: 2 }]);
   assert.equal(allowed(boot(), third), false);
   assert.equal(allowed(boot(), token), true);
-  const ledger = path.join(dir, 'principal-generations.sqlite');
+  const ledger = path.join(dir, 'baton.db');
+  closeStore(dir);
   fs.renameSync(ledger, ledger + '.backup');
+  for (const s of ['-wal', '-shm']) fs.rmSync(ledger + s, { force: true });
   assert.deepEqual(boot().principalIds(), ['owner'], '丢失已初始化的账本不能重新启用旧凭据');
+  closeStore(dir);
   fs.copyFileSync(ledger + '.backup', ledger);
   assert.deepEqual(boot().principalIds(), ['owner', 'friend']);
 });

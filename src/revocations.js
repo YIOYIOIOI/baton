@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import { withJsonWriteLock, writeJsonAtomic } from './json-store.js';
+import { log } from './infra/log.js';
+import { getStoreRepos } from './infra/store/repos.js';
+import { BATON_DIR } from './config.js';
 
 /**
  * 被吊销的设备凭据，落在 ~/.baton/revoked.json。
@@ -83,7 +86,7 @@ export function fileRevocations(file) {
       return load();
     } catch (err) {
       if (!reportedError) {
-        console.error(`[baton] ${file} 无法验证，已暂停设备和旧凭据。请修复或恢复吊销表。`, err.message);
+        log.error('revocations.ledger_corrupt', { path: file, err });
         reportedError = true;
       }
       return null;
@@ -123,6 +126,32 @@ export function fileRevocations(file) {
         if (state.legacy.includes(principalId)) return null;
         return { ...state, legacy: [...state.legacy, principalId] };
       });
+    },
+  };
+}
+
+/** SQLite-backed revocation ledger stored in `baton.db` (`devices.revoked_at`, §8.3). */
+export function sqliteRevocations(dir = BATON_DIR) {
+  const legacy = new Set();
+  return {
+    isRevoked(deviceId) {
+      try {
+        return getStoreRepos(dir).devices.isRevoked(deviceId);
+      } catch (err) {
+        log.error('revocations.sqlite_read_failed', { err });
+        return true; // Fail closed if DB unreadable
+      }
+    },
+    isLegacyRevoked(principalId) {
+      return legacy.has(principalId);
+    },
+    revoke(deviceId, principalId = 'owner') {
+      return getStoreRepos(dir).devices.revoke(deviceId, principalId);
+    },
+    revokeLegacy(principalId) {
+      const had = legacy.has(principalId);
+      legacy.add(principalId);
+      return !had;
     },
   };
 }

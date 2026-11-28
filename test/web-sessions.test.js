@@ -14,7 +14,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ago, dirKey, dirLabel, dotKind, group, whereLabel } from '../web/src/sessions.ts';
+import { ago, dirKey, dirLabel, dotKind, group, reorderGroupKeys, sortGroups, whereLabel } from '../web/src/sessions.ts';
 
 /* ── 造数据 ───────────────────────────────────────────────────────────────── */
 
@@ -244,4 +244,29 @@ test('组头「在这里开新会话」：目录是组本身的（不是 worktre
   assert.equal(chats.newDir, null);
   const [old] = group([chain([member({ cwd: 'C:\\workspace\\baton' })])], 'all', true, '');
   assert.equal(old.newDir, 'C:\\workspace\\baton', '老服务端没有 project：用会话自己的目录');
+});
+
+test('sortGroups 与 reorderGroupKeys：置顶与普通项目严格隔离，同组内可拖拽排序', () => {
+  const g = group([
+    chain([member({ cwd: 'C:\\a', mtimeMs: 100 })]),
+    chain([member({ cwd: 'C:\\b', mtimeMs: 200 })]),
+    chain([member({ cwd: 'C:\\c', mtimeMs: 300 })]),
+    chain([member({ cwd: 'C:\\d', mtimeMs: 400 })]),
+  ], 'all', true, '');
+
+  const pinned = ['c:\\a', 'c:\\c'];
+  const sorted = sortGroups(g, pinned, ['c:\\a', 'c:\\c', 'c:\\b', 'c:\\d']);
+  assert.deepEqual(sorted.map((x) => x.key), ['c:\\a', 'c:\\c', 'c:\\b', 'c:\\d']);
+
+  // Dragging within pinned group swaps pinned items only
+  const pinKeys = ['c:\\a', 'c:\\c'];
+  assert.deepEqual(reorderGroupKeys(pinKeys, 'c:\\c', 'c:\\a', 'before'), ['c:\\c', 'c:\\a']);
+
+  // Dragging within normal group reorders normal items only
+  const normKeys = ['c:\\b', 'c:\\d'];
+  assert.deepEqual(reorderGroupKeys(normKeys, 'c:\\b', 'c:\\d', 'after'), ['c:\\d', 'c:\\b']);
+
+  // Cross-bucket drag (fromKey not in target bucket) leaves bucket order unchanged
+  assert.deepEqual(reorderGroupKeys(pinKeys, 'c:\\b', 'c:\\a', 'before'), pinKeys);
+  assert.deepEqual(reorderGroupKeys(normKeys, 'c:\\a', 'c:\\d', 'after'), normKeys);
 });

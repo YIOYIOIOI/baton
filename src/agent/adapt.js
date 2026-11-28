@@ -172,6 +172,11 @@ function summarizeAntigravity(records, rawLines, stderr) {
 export function summarizeTurn(agent, lines, stderr = '') {
   const records = parse(lines);
   if (agent === 'claude') return summarizeClaude(records, stderr);
+  if (agent === 'codex') return summarizeCodex(records, stderr);
   if (agent === 'antigravity') return summarizeAntigravity(records, lines, stderr);
-  return summarizeCodex(records, stderr);
+  throw Object.assign(new Error(`不支持的 agent：${String(agent ?? '')}`), {
+    code: 'unknown_agent',
+    httpStatus: 400,
+    fix: '请使用已注册的 agent。',
+  });
 }

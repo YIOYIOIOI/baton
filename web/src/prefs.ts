@@ -30,8 +30,10 @@ export type Prefs = {
   filter: Filter;
   showArchived: boolean;
   locale: LocalePref;
-  /** 置顶的目录（分组键）。照 Claude Desktop 的「置顶文件夹」 */
+  /** 置顶的目录（分组键）。照 Claude Desktop / Codex App 的「置顶文件夹」 */
   pinned: string[];
+  /** 非置顶项目的手动拖拽排序（分组键）。与 pinned 严格隔离 */
+  groupOrder: string[];
   /** 最近打开过的会话 key，新的在前。「回到上一个会话」用它 */
   visited: string[];
   /** 会话页右侧的「信息」窗格开着没有（宽屏）。窄屏上它是盖在对话上的抽屉，不记 */
@@ -48,6 +50,7 @@ const DEFAULTS: Prefs = {
   showArchived: false,
   locale: 'auto',
   pinned: [],
+  groupOrder: [],
   visited: [],
   infoPanel: true,
 };
@@ -68,6 +71,7 @@ function load(): Prefs {
       showArchived: o.showArchived === true,
       locale: pick(o.locale, ['auto', 'en', 'zh'] as const, DEFAULTS.locale),
       pinned: Array.isArray(o.pinned) ? o.pinned.filter((x) => typeof x === 'string').slice(0, 50) : [],
+      groupOrder: Array.isArray(o.groupOrder) ? o.groupOrder.filter((x) => typeof x === 'string').slice(0, 200) : [],
       visited: Array.isArray(o.visited) ? o.visited.filter((x) => typeof x === 'string').slice(0, 20) : [],
       infoPanel: o.infoPanel !== false,
     };

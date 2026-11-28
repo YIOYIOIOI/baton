@@ -25,6 +25,8 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
  */
 
 const conv = read('web/src/Conversation.tsx');
+const stream = read('web/src/conversation/Stream.tsx');
+const view = conv + '\n' + stream;
 const css = read('web/src/conversation.css');
 
 test('往前翻不挂在滚动事件上：没有滚动条、已经停在最顶上时都翻得出来', () => {
@@ -49,12 +51,12 @@ test('前插只补一次位移：滚动区关掉浏览器自带的锚定，位�
 });
 
 test('顶上那一行只说状态：在读、读不出来能重试、到头了；不再教人「往上滚」', () => {
-  assert.doesNotMatch(conv, /['"`]往上滚/, '「往上滚可以看更早的」教人做他已经在做的事，没有滚动条时还做不到');
+  assert.doesNotMatch(view, /['"`]往上滚/, '「往上滚可以看更早的」教人做他已经在做的事，没有滚动条时还做不到');
 
-  assert.match(conv, /正在读更早的…/);
-  assert.match(conv, /'更早的对话'/, '平时那句和手机端同一个词（app 的会话页也写「更早的对话」）');
-  assert.match(conv, /'更早的对话没读出来，点这里重试'/);
-  assert.match(conv, /会话从这里开始/, '翻到头了要说一声，不然人不知道上面还有没有');
+  assert.match(view, /正在读更早的…/);
+  assert.match(view, /'更早的对话'/, '平时那句和手机端同一个词（app 的会话页也写「更早的对话」）');
+  assert.match(view, /'更早的对话没读出来，点这里重试'/);
+  assert.match(view, /会话从这里开始/, '翻到头了要说一声，不然人不知道上面还有没有');
 
   // 失败要落进状态（才有重试那一行），不能再吞掉
   assert.match(conv, /\.catch\(\(\) => setOlderErr\(true\)\)/, '往前翻失败被吞掉了：顶上不会出现重试');

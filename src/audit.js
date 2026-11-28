@@ -1,46 +1,31 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { BATON_DIR } from './config.js';
-
-const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
-
-function rotateIfNeeded(file, maxBytes) {
-  try {
-    if (fs.statSync(file).size < maxBytes) return;
-    const backup = `${file}.1`;
-    try {
-      fs.unlinkSync(backup);
-    } catch {
-      // no prior backup
-    }
-    fs.renameSync(file, backup);
-  } catch {
-    // file does not exist yet
-  }
-}
+import { getStoreRepos } from './infra/store/repos.js';
 
 /**
- * Append a structured event to `audit.log` (mode 0600) with bounded size rotation.
+ * Append a structured audit event into `baton.db` (`audit` table, §8.3).
  * @param {Record<string, unknown>} event
- * @param {{ dir?: string, maxBytes?: number }} [opts]
+ * @param {{ dir?: string }} [opts]
  */
-export function appendAuditEvent(event, { dir = BATON_DIR, maxBytes = DEFAULT_MAX_BYTES } = {}) {
-  const file = path.join(dir, 'audit.log');
-  fs.mkdirSync(dir, { recursive: true });
-  rotateIfNeeded(file, maxBytes);
-  const entry = { ts: new Date().toISOString(), ...event };
-  fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+export function appendAuditEvent(event, { dir = BATON_DIR } = {}) {
+  const { ts, type, principal, deviceId, key, ...rest } = event;
+  getStoreRepos(dir).audit.append({
+    ts: typeof ts === 'string' ? ts : new Date().toISOString(),
+    type: typeof type === 'string' ? type : String(rest.status ?? 'event'),
+    principalId: typeof principal === 'string' ? principal : null,
+    deviceId: typeof deviceId === 'string' ? deviceId : null,
+    sessionKey: typeof key === 'string' ? key : null,
+    payload: rest,
+  });
 }
 
 // Legacy helper preserving 80-char preview format without storing full user prompts.
 export function appendAudit(
-  {
-    key, agent, message, turnId, status, principal,
-  },
-  { dir = BATON_DIR, maxBytes = DEFAULT_MAX_BYTES } = {},
+  { key, agent, message, turnId, status, principal },
+  { dir = BATON_DIR } = {},
 ) {
   const text = String(message ?? '');
   appendAuditEvent({
+    type: status === 'started' ? 'turn.started' : `turn.${status ?? 'event'}`,
     principal: principal ?? 'owner',
     key,
     agent,
@@ -48,5 +33,10 @@ export function appendAudit(
     status,
     length: text.length,
     preview: text.replace(/\s+/g, ' ').slice(0, 80),
-  }, { dir, maxBytes });
+  }, { dir });
+}
+
+/** Export audit log rows as JSONL entries (`baton audit export`, §8.3). */
+export function exportAuditEvents({ dir = BATON_DIR, limit = null } = {}) {
+  return getStoreRepos(dir).audit.exportAll({ limit });
 }

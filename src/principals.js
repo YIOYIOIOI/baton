@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { BATON_DIR, loadConfig } from './config.js';
 import { canonicalPath, under } from './scope.js';
+import { openStore, runTransaction } from './infra/store/db.js';
 
 export const OWNER_ID = 'owner';
 
@@ -23,28 +23,28 @@ const SUSPENDED_GRANT = -1;
 
 /** A second daemon sharing this installation can rotate an enrollment while the first is draining. */
 export function isCurrentPrincipal(principal) {
-  const file = managed.get(principal);
-  if (!file) return true;
-  let db;
+  const dir = managed.get(principal);
+  if (!dir) return true;
   try {
-    db = new DatabaseSync(file, { readOnly: true, timeout: 150 });
-    return Boolean(db.prepare('SELECT 1 FROM guests WHERE id=? AND generation=? AND allow_send IS ?')
+    if (!fs.existsSync(path.join(dir, 'baton.db'))) return false;
+    const { db } = openStore(dir);
+    return Boolean(db.prepare('SELECT 1 FROM principal_generations WHERE id=? AND generation=? AND allow_send IS ?')
       .get(principal.id, principal.generation, grantValue(principal)));
-  } catch { return false; } finally { db?.close(); }
+  } catch { return false; }
 }
 
 /** Only a readable enrollment ledger can authorize discarding an accepted queue item. */
 export function revokedQueueGrant(id, generation, dir = BATON_DIR) {
-  let db;
   try {
-    db = new DatabaseSync(path.join(dir, 'principal-generations.sqlite'), { readOnly: true, timeout: 150 });
-    if (db.prepare('PRAGMA user_version').get().user_version !== 1) return false;
-    const row = db.prepare('SELECT generation, legacy, allow_send FROM guests WHERE id=?').get(id);
+    const dbPath = path.join(dir, 'baton.db');
+    if (!fs.existsSync(dbPath)) return false;
+    const { db } = openStore(dir);
+    const row = db.prepare('SELECT generation, legacy, allow_send FROM principal_generations WHERE id=?').get(id);
     if (!row) return true;
     if (typeof row.generation !== 'string' || !row.generation || (row.legacy !== 0 && row.legacy !== 1)
         || (row.allow_send !== null && row.allow_send !== 0 && row.allow_send !== 1)) return false;
     return row.allow_send === 0 || (generation ? row.generation !== generation : row.legacy === 0);
-  } catch { return false; } finally { db?.close(); }
+  } catch { return false; }
 }
 
 /**
@@ -152,60 +152,69 @@ export function loadPrincipals(opts = {}) {
     return { principals, errors };
   }
   const dir = opts.dir ?? BATON_DIR;
-  const file = path.join(dir, 'principal-generations.sqlite');
   const marker = path.join(dir, 'principal-generations.ready');
   let errors = [];
-  let db;
   try {
     fs.mkdirSync(dir, { recursive: true });
-    db = new DatabaseSync(file, { timeout: 1500 });
-    db.exec('BEGIN IMMEDIATE');
+    const dbPath = path.join(dir, 'baton.db');
+    const hadDb = fs.existsSync(dbPath);
+    const hadLegacy = fs.existsSync(path.join(dir, 'principal-generations.sqlite'));
+    if (!hadDb && !hadLegacy && fs.existsSync(marker)) {
+      throw new Error('身份代际账本丢失，请从备份恢复。');
+    }
+    const { db } = openStore(dir);
     const result = readPrincipals(opts);
     errors = result.errors;
-    const version = db.prepare('PRAGMA user_version').get().user_version;
-    if (version !== 0 && version !== 1) throw new Error('不支持的身份代际表版本。');
-    if (version === 0) {
-      try {
-        fs.statSync(marker);
-        throw new Error('身份代际账本丢失，请从备份恢复。');
-      } catch (err) { if (err.code !== 'ENOENT') throw err; }
-      if (!result.configuredIds) return { principals: [OWNER], errors };
-      db.exec('CREATE TABLE guests (id TEXT PRIMARY KEY, identity TEXT NOT NULL, generation TEXT NOT NULL, legacy INTEGER NOT NULL, allow_send INTEGER); PRAGMA user_version=1');
-    }
-    const previous = new Map(db.prepare('SELECT * FROM guests').all().map((row) => [row.id, row]));
-    const save = db.prepare('INSERT OR REPLACE INTO guests VALUES (?, ?, ?, ?, ?)');
-    /** @type {Principal[]} */
-    const principals = [OWNER];
-    for (const guest of result.principals) {
-      if (guest.id === OWNER_ID) continue;
-      const identity = createHash('sha256').update(JSON.stringify([guest.name, guest.realRoots, guest.credentialVersion ?? null])).digest('hex');
-      const old = previous.get(guest.id);
-      const same = old?.identity === identity;
-      if (same && (typeof old.generation !== 'string' || !old.generation || (old.legacy !== 0 && old.legacy !== 1))) {
-        throw new Error('访客身份记录损坏。');
+    const principals = runTransaction(db, (tx) => {
+      const existingRows = tx.prepare('SELECT * FROM principal_generations').all();
+      const firstInit = existingRows.length === 0 && !hadDb && !hadLegacy;
+      if (!result.configuredIds && firstInit) return [OWNER];
+      const previous = new Map(existingRows.map((row) => [row.id, row]));
+      const save = tx.prepare('INSERT OR REPLACE INTO principal_generations VALUES (?, ?, ?, ?, ?)');
+      // Enroll owner into principal_generations so every paired device uses generation-bound d2 credentials (§10.2)
+      let ownerRow = previous.get(OWNER_ID);
+      let ownerGen = ownerRow?.generation ? String(ownerRow.generation) : null;
+      if (!ownerGen) {
+        ownerGen = randomUUID();
+        save.run(OWNER_ID, OWNER_ID, ownerGen, 0, null);
       }
-      const generation = same ? String(old.generation) : randomUUID();
-      const acceptLegacy = same ? old.legacy === 1 : version === 0 && guest.credentialVersion === undefined;
-      const grant = grantValue(guest);
-      if (!same || old.allow_send !== grant) save.run(guest.id, identity, generation, Number(acceptLegacy), grant);
-      const enrolled = { ...guest, generation, acceptLegacy };
-      managed.set(enrolled, file);
-      principals.push(enrolled);
-      previous.delete(guest.id);
+      const enrolledOwner = { ...OWNER, generation: ownerGen };
+      /** @type {Principal[]} */
+      const out = [enrolledOwner];
+      for (const guest of result.principals) {
+        if (guest.id === OWNER_ID) continue;
+        const identity = createHash('sha256').update(JSON.stringify([guest.name, guest.realRoots, guest.credentialVersion ?? null])).digest('hex');
+        const old = previous.get(guest.id);
+        const same = old?.identity === identity;
+        if (same && (typeof old.generation !== 'string' || !old.generation || (old.legacy !== 0 && old.legacy !== 1))) {
+          throw new Error('访客身份记录损坏。');
+        }
+        const generation = same ? String(old.generation) : randomUUID();
+        const acceptLegacy = same ? old.legacy === 1 : firstInit && guest.credentialVersion === undefined;
+        const grant = grantValue(guest);
+        if (!same || old.allow_send !== grant) save.run(guest.id, identity, generation, Number(acceptLegacy), grant);
+        const enrolled = { ...guest, generation, acceptLegacy };
+        managed.set(enrolled, dir);
+        out.push(enrolled);
+        previous.delete(guest.id);
+      }
+      const remove = tx.prepare('DELETE FROM principal_generations WHERE id=?');
+      const suspend = tx.prepare('UPDATE principal_generations SET allow_send=? WHERE id=?');
+      for (const id of previous.keys()) {
+        if (String(id) === OWNER_ID) continue;
+        if (!result.configuredIds || result.configuredIds.has(String(id))) suspend.run(SUSPENDED_GRANT, id);
+        else remove.run(id);
+      }
+      return out;
+    });
+    if (result.configuredIds) {
+      try { fs.writeFileSync(marker, '1\n', { flag: 'wx', mode: 0o600, flush: true }); }
+      catch (err) { if (err.code !== 'EEXIST') throw err; }
     }
-    const remove = db.prepare('DELETE FROM guests WHERE id=?');
-    const suspend = db.prepare('UPDATE guests SET allow_send=? WHERE id=?');
-    for (const id of previous.keys()) {
-      if (!result.configuredIds || result.configuredIds.has(String(id))) suspend.run(SUSPENDED_GRANT, id);
-      else remove.run(id);
-    }
-    db.exec('COMMIT');
-    try { fs.writeFileSync(marker, '1\n', { flag: 'wx', mode: 0o600, flush: true }); }
-    catch (err) { if (err.code !== 'EEXIST') throw err; }
     return { principals, errors };
   } catch (err) {
     return { principals: [OWNER], errors: [...errors, `无法验证访客身份代际，已暂停访客访问：${err.message}`] };
-  } finally { db?.close(); }
+  }
 }
 
 function overlaps(a, b) {
